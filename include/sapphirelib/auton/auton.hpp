@@ -296,7 +296,7 @@ bool planTrajectory(const std::vector<motion::TrajectorySection>& sections);
 
 /**
  * @brief Drive onto a target, turning to face it, at a steady speed through it to an end a little
- * past it. Holonomic only (see chassis::HolonomicDrivetrain::approach() and
+ * past it, on either drivetrain (see chassis::TankDrivetrain::approach() and
  * motion/target_approach.hpp)
  *
  * Takes over at whatever speed the robot has: put it right after a followTrajectory() handed off

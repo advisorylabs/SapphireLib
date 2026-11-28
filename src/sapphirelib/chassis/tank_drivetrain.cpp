@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "pros/rtos.hpp"
 #include "sapphirelib/chassis/competition_watch.hpp"
+#include "sapphirelib/chassis/push_floor.hpp"
 #include "sapphirelib/motion/boomerang_math.hpp"
 #include "sapphirelib/motion/pure_pursuit_math.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
@@ -28,8 +30,11 @@ constexpr double kFreeSteerRadiusIn = 3.0;
 
 constexpr const char* kNoOdometry = "no odometry - call setOdometry() first, or pass one";
 
-// full motor voltage
+// full motor voltage: the scale between -1 to 1 sticks and volts in DriverInputMode::voltage
 constexpr double kFullScaleVolts = 12.0;
+
+// stick magnitude that counts as centered in DriverInputMode::velocity, see stickVolts()
+constexpr double kVelocityModeDeadband = 0.03;
 
 // one tick's side volts, scaled down together (never up) so neither side goes past maxVolts,
 // keeping the ratio between them. At 12V or more they're left alone: each motor's own clamp has
@@ -82,13 +87,27 @@ TankDrivetrain::TankDrivetrain(std::initializer_list<std::int8_t> leftPorts,
                                PID::Config drivePIDConfig, PID::Config turnPIDConfig,
                                double imuHeadingScale)
     : left_(leftPorts, gearset), right_(rightPorts, gearset), imu_(imuPort, imuHeadingScale),
-      config_(config), drivePID_(drivePIDConfig), turnPID_(turnPIDConfig) {}
+      config_(config), wheelDiameterIn_(config.wheelDiameterIn), drivePID_(drivePIDConfig),
+      turnPID_(turnPIDConfig), trackingForwardPID_(drivePIDConfig),
+      trackingTurnPID_(turnPIDConfig) {}
 
 sensors::Imu& TankDrivetrain::imu() { return imu_; }
 
 PID& TankDrivetrain::drivePID() { return drivePID_; }
 
 PID& TankDrivetrain::turnPID() { return turnPID_; }
+
+PID& TankDrivetrain::trackingForwardPID() { return trackingForwardPID_; }
+
+PID& TankDrivetrain::trackingTurnPID() { return trackingTurnPID_; }
+
+void TankDrivetrain::setDriverInputMode(DriverInputMode mode) { driverInputMode_.store(mode); }
+
+DriverInputMode TankDrivetrain::driverInputMode() const { return driverInputMode_.load(); }
+
+void TankDrivetrain::setAxisModels(TankAxisModels models) { *axisModels_.lock() = models; }
+
+TankAxisModels TankDrivetrain::axisModels() const { return *axisModels_.lock(); }
 
 void TankDrivetrain::setOdometry(const odom::Odometry* odometry) { odometry_ = odometry; }
 
@@ -109,8 +128,33 @@ void TankDrivetrain::setSideVoltages(double leftVolts, double rightVolts) {
 
 void TankDrivetrain::tank(double left, double right) { setSideVoltages(left * 12.0, right * 12.0); }
 
-void TankDrivetrain::arcade(double throttle, double turn) {
-    tank(throttle + turn, throttle - turn);
+void TankDrivetrain::arcadeVolts(double forwardVolts, double turnVolts, double maxVolts) {
+    const double left = forwardVolts + turnVolts;
+    const double right = forwardVolts - turnVolts;
+
+    // scale both sides down (never up) so neither goes past the ceiling, keeping the ratio
+    const double ceiling = std::clamp(maxVolts, 1e-6, kFullScaleVolts);
+    const double largest = std::max({std::fabs(left), std::fabs(right), ceiling}) / ceiling;
+    setSideVoltages(left / largest, right / largest);
+}
+
+double TankDrivetrain::stickVolts(double input, const MotorFeedforward& model) const {
+    if (driverInputMode_.load() != DriverInputMode::velocity || !model.valid()) {
+        return input * kFullScaleVolts;
+    }
+
+    // a resting stick still reads a count or two, which would add all of kS and creep the chassis,
+    // so centered has to mean exactly zero
+    if (std::fabs(input) < kVelocityModeDeadband) return 0.0;
+
+    // full stick asks for the speed 12V reaches, so this mode never costs top speed
+    const double clamped = std::clamp(input, -1.0, 1.0);
+    return model.volts(clamped * model.maxVelocity(kFullScaleVolts));
+}
+
+void TankDrivetrain::arcade(double throttle, double turn, double maxVolts) {
+    const TankAxisModels models = axisModels();
+    arcadeVolts(stickVolts(throttle, models.forward), stickVolts(turn, models.turn), maxVolts);
 }
 
 double TankDrivetrain::rotationHeadingDeg() {
@@ -118,8 +162,18 @@ double TankDrivetrain::rotationHeadingDeg() {
 }
 
 double TankDrivetrain::degreesToInches(double degrees) const {
-    const double wheelCircumferenceIn = config_.wheelDiameterIn * kPi;
+    const double wheelCircumferenceIn = wheelDiameterIn_.load() * kPi;
     return (degrees / 360.0 / config_.externalGearRatio) * wheelCircumferenceIn;
+}
+
+double TankDrivetrain::forwardTravelIn() const { return degreesToInches(sideAverageDegrees()); }
+
+double TankDrivetrain::wheelDiameterIn() const { return wheelDiameterIn_.load(); }
+
+void TankDrivetrain::setWheelDiameterIn(double wheelDiameterIn) {
+    // the negated comparison also turns away NaN
+    if (!(wheelDiameterIn > 0.0)) return;
+    wheelDiameterIn_.store(wheelDiameterIn);
 }
 
 double TankDrivetrain::sideAverageDegrees() const {
@@ -144,12 +198,16 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
+    // whether the push floor is off, see pushFloorReached()
+    bool reached = false;
 
     while (true) {
         const double traveledInches = degreesToInches(sideAverageDegrees() - startDegrees);
         const double error = inches - traveledInches;
+        reached = pushFloorReached(reached, error, exit.errorThreshold);
 
-        const double output = drivePID_.update(inches, traveledInches);
+        const double output = withPushFloor(drivePID_.update(inches, traveledInches), error,
+                                            config_.minForwardVolts, reached);
 
         double correction = 0.0;
         if (config_.headingCorrectionKP != 0.0) {
@@ -157,7 +215,10 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
             correction = config_.headingCorrectionKP * headingError;
         }
 
-        const SideVolts sides = capSides(output - correction, output + correction, exit.maxVolts);
+        // a turn like any other (left = forward + turn): the robot drifting clockwise makes the
+        // error, and so the correction, negative, which turns it back counterclockwise. The other
+        // way round (output - correction on the left), it turned further into the drift
+        const SideVolts sides = capSides(output + correction, output - correction, exit.maxVolts);
         setSideVoltages(sides.left, sides.right);
 
         finalErrorIn = std::fabs(error);
@@ -193,13 +254,17 @@ motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitCondit
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorDeg = 0.0;
+    // whether the push floor is off, see pushFloorReached()
+    bool reached = false;
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
+        reached = pushFloorReached(reached, error, exit.errorThreshold);
 
         // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
         // as the measurement. derivativeOnMeasurement must stay false for this
-        const double output = turnPID_.update(error, 0.0);
+        const double output =
+            withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached);
 
         const SideVolts sides = capSides(output, -output, exit.maxVolts);
         setSideVoltages(sides.left, sides.right);
@@ -256,6 +321,8 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
     // whether a forced direction has given way to the shorter one (see kFreeSteerRadiusIn).
     // Latched until a bump takes it twice as far out, so it doesn't flap at the edge
     bool freeSteering = false;
+    // whether the push floor is off, see pushFloorReached()
+    bool reached = false;
 
     while (true) {
         const odom::Pose pose = odometry.getPose();
@@ -275,12 +342,16 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
         const motion::SteeringError steer = motion::steerToward(
             targetBearingDeg, pose.headingDeg,
             forced ? direction : motion::DriveDirection::automatic);
-        // forced, a point well off to the side turns before it drives, rather than arcing away
-        // from it: none of the drive at 90 degrees off and past
-        const double driveScale =
-            forced ? std::max(0.0, std::cos(steer.headingErrorDeg * kDegToRad)) : 1.0;
-        const double forwardOutput =
-            steer.direction * driveScale * drivePID_.update(distanceIn, 0.0);
+        // a point well off to the side turns before it drives, rather than arcing round it: none
+        // of the drive at 90 degrees off and past, and the push floor scaled the same way.
+        // Whichever the direction: left at full drive in automatic, a point 90 degrees to the
+        // side was circled in the simulator, the robot arriving 65 degrees past it (tools/sim)
+        const double alignment = std::max(0.0, std::cos(steer.headingErrorDeg * kDegToRad));
+        reached = pushFloorReached(reached, distanceIn, exit.errorThreshold);
+        const double floorVolts = alignment * config_.minForwardVolts;
+        const double drive = withPushFloor(alignment * drivePID_.update(distanceIn, 0.0),
+                                           distanceIn, floorVolts, reached);
+        const double forwardOutput = steer.direction * drive;
         const double turnOutput = turnPID_.update(steer.headingErrorDeg, 0.0);
 
         const SideVolts sides =
@@ -328,6 +399,9 @@ motion::MotionResult TankDrivetrain::moveToPose(double xIn, double yIn, double h
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
+    // whether position's and the final turn's push floors are off, see pushFloorReached()
+    bool positionReached = false;
+    bool headingReached = false;
 
     while (true) {
         const odom::Pose pose = odometry.getPose();
@@ -338,9 +412,24 @@ motion::MotionResult TankDrivetrain::moveToPose(double xIn, double yIn, double h
         if (next.settling != step.settling || next.turning != step.turning) turnPID_.reset();
         step = next;
 
-        const double forwardOutput =
-            step.direction * step.driveScale * drivePID_.update(step.driveErrorIn, 0.0);
-        const double turnOutput = turnPID_.update(step.turnErrorDeg, 0.0);
+        // forward floored as far as the robot faces where it's going (driveScale), and not at all
+        // once it's on the point turning in place; the turn floored only then, since while it
+        // drives, the turn is steering and the drive moves it
+        positionReached =
+            pushFloorReached(positionReached, step.distanceIn, exit.positionErrorThresholdIn);
+        const double drive =
+            withPushFloor(step.driveScale * drivePID_.update(step.driveErrorIn, 0.0),
+                          step.driveErrorIn,
+                          step.turning ? 0.0 : step.driveScale * config_.minForwardVolts,
+                          positionReached);
+        const double forwardOutput = step.direction * drive;
+        double turnOutput = turnPID_.update(step.turnErrorDeg, 0.0);
+        if (step.turning) {
+            headingReached =
+                pushFloorReached(headingReached, step.turnErrorDeg, exit.headingErrorThresholdDeg);
+            turnOutput =
+                withPushFloor(turnOutput, step.turnErrorDeg, config_.minTurnVolts, headingReached);
+        }
 
         const SideVolts sides =
             capSides(forwardOutput + turnOutput, forwardOutput - turnOutput, exit.maxVolts);
@@ -448,6 +537,63 @@ motion::MotionResult TankDrivetrain::followPath(const motion::Path& path,
                                                 motion::PursuitConfig config) {
     if (odometry_ == nullptr) return abortMotion("followPath", kNoOdometry);
     return followPath(path, *odometry_, config);
+}
+
+motion::MotionResult TankDrivetrain::approach(motion::FieldPoint target,
+                                              const odom::Odometry& odometry,
+                                              motion::ApproachConfig config,
+                                              motion::ApproachRefiner refine) {
+    // read once, so a tuning run finishing mid-approach doesn't change the model under it
+    const TankAxisModels models = axisModels();
+    if (!models.forward.valid()) {
+        return abortMotion("approach",
+                           "no forward axis model - run Auto-Tune, or setAxisModels() / TUNE.CFG");
+    }
+    config.maxVolts = std::clamp(config.maxVolts, 0.0, kFullScaleVolts);
+
+    // the speed it takes over at: forward along the way it faces, as the claw's lead measures it
+    const odom::Odometry::Snapshot first = odometry.snapshot();
+    const double headingRad = first.pose.headingDeg * kDegToRad;
+    const double startInPerS = first.rawVelocity.xInPerS * std::sin(headingRad) +
+                               first.rawVelocity.yInPerS * std::cos(headingRad);
+    telemetry::event("motion",
+                     "start,approach,x=%.3f,y=%.3f,cruise_ips=%.1f,start_ips=%.1f,end_short_in=%.2f,"
+                     "timeout_ms=%u",
+                     target.xIn, target.yIn, config.cruiseInPerS, startInPerS, config.endShortIn,
+                     static_cast<unsigned>(config.timeoutMs));
+
+    const CompetitionWatch watch;
+    bool interrupted = false;
+    motion::TargetApproach controller(trackingForwardPID_, trackingTurnPID_);
+    controller.begin(config, startInPerS, pros::millis());
+
+    while (true) {
+        const odom::Odometry::Snapshot snapshot = odometry.snapshot();
+        if (refine) refine(snapshot.pose, target);
+        const motion::ApproachTick tick =
+            controller.update(snapshot.pose, snapshot.rawVelocity, target, models.forward,
+                              models.turn, pros::millis());
+        arcadeVolts(tick.forwardVolts, tick.turnVolts, config.maxVolts);
+        if (controller.reason() != motion::ExitReason::running) break;
+        // autonomous ended (or a disable) under it: stop, rather than drive on into driver control
+        if (watch.changed()) {
+            interrupted = true;
+            break;
+        }
+        pros::delay(kLoopDelayMs);
+    }
+
+    stop();
+    motion::MotionResult result = controller.result();
+    if (interrupted) result.reason = motion::ExitReason::interrupted;
+    return finishMotion("approach", result);
+}
+
+motion::MotionResult TankDrivetrain::approach(motion::FieldPoint target,
+                                              motion::ApproachConfig config,
+                                              motion::ApproachRefiner refine) {
+    if (odometry_ == nullptr) return abortMotion("approach", kNoOdometry);
+    return approach(target, *odometry_, config, std::move(refine));
 }
 
 void TankDrivetrain::stop(BrakeMode mode) {

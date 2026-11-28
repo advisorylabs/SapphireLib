@@ -6,6 +6,7 @@
 
 #include "pros/rtos.hpp"
 #include "sapphirelib/chassis/competition_watch.hpp"
+#include "sapphirelib/chassis/push_floor.hpp"
 #include "sapphirelib/chassis/thermal_math.hpp"
 #include "sapphirelib/motion/pure_pursuit_math.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
@@ -62,27 +63,6 @@ WheelMix capMix(const WheelMix& mix, double maxVolts) {
     const double scale = ceiling / largest;
     return {mix.frontLeft * scale, mix.frontRight * scale, mix.backLeft * scale,
             mix.backRight * scale};
-}
-
-// whether a motion's push floor (see atLeast()) is off: from when the error first gets within the
-// threshold, until it's back past twice the threshold. So a hold that drifts just past the
-// threshold doesn't kick, but one knocked well off it (a bump, or a robot twisted by what it's
-// pressing on) gets pushed back
-bool floorOff(bool off, double error, double threshold) {
-    const double size = std::fabs(error);
-    if (size <= threshold) return true;
-    if (size > 2.0 * threshold) return false;
-    return off;
-}
-
-// volts raised to at least minVolts toward the error, while the motion's floor is on (see
-// floorOff() and DrivetrainConfig::minForwardVolts). Never against the error: that's the PID
-// braking, and flooring it would overshoot
-double atLeast(double volts, double error, double minVolts, bool reached) {
-    if (reached || !(minVolts > 0.0) || volts * error < 0.0 || std::fabs(volts) >= minVolts) {
-        return volts;
-    }
-    return std::copysign(minVolts, error);
 }
 
 // the floor for a translation toward (forwardIn, lateralIn) in the robot's frame: the forward and
@@ -456,7 +436,7 @@ motion::MotionResult HolonomicDrivetrain::moveToPointHolding(double xIn, double 
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
-    // whether the push floor is off, see floorOff()
+    // whether the push floor is off, see pushFloorReached()
     bool reached = false;
 
     while (true) {
@@ -464,10 +444,10 @@ motion::MotionResult HolonomicDrivetrain::moveToPointHolding(double xIn, double 
         const double dxIn = xIn - pose.xIn;
         const double dyIn = yIn - pose.yIn;
         const double distanceIn = std::hypot(dxIn, dyIn);
-        reached = floorOff(reached, distanceIn, exit.errorThreshold);
+        reached = pushFloorReached(reached, distanceIn, exit.errorThreshold);
 
         const motion::LocalOffset local = motion::toLocalFrame(dxIn, dyIn, pose.headingDeg);
-        const double outputVolts = atLeast(
+        const double outputVolts = withPushFloor(
             drivePID_.update(distanceIn, 0.0), distanceIn,
             translationFloor(local.forwardIn, local.lateralIn, config_.minForwardVolts,
                              config_.minStrafeVolts),
@@ -514,7 +494,7 @@ motion::MotionResult HolonomicDrivetrain::moveToPose(double xIn, double yIn, dou
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
-    // whether position's and heading's push floors are off, see floorOff()
+    // whether position's and heading's push floors are off, see pushFloorReached()
     bool positionReached = false;
     bool headingReached = false;
 
@@ -523,10 +503,11 @@ motion::MotionResult HolonomicDrivetrain::moveToPose(double xIn, double yIn, dou
         const double dxIn = xIn - pose.xIn;
         const double dyIn = yIn - pose.yIn;
         const double distanceIn = std::hypot(dxIn, dyIn);
-        positionReached = floorOff(positionReached, distanceIn, exit.positionErrorThresholdIn);
+        positionReached =
+            pushFloorReached(positionReached, distanceIn, exit.positionErrorThresholdIn);
 
         const motion::LocalOffset local = motion::toLocalFrame(dxIn, dyIn, pose.headingDeg);
-        const double outputVolts = atLeast(
+        const double outputVolts = withPushFloor(
             drivePID_.update(distanceIn, 0.0), distanceIn,
             translationFloor(local.forwardIn, local.lateralIn, config_.minForwardVolts,
                              config_.minStrafeVolts),
@@ -534,9 +515,10 @@ motion::MotionResult HolonomicDrivetrain::moveToPose(double xIn, double yIn, dou
         const double scale = distanceIn > 1e-6 ? outputVolts / distanceIn : 0.0;
 
         const double headingError = wrapDegrees180(headingDeg - pose.headingDeg);
-        headingReached = floorOff(headingReached, headingError, exit.headingErrorThresholdDeg);
-        const double turnOutput = atLeast(turnPID_.update(headingError, 0.0), headingError,
-                                          config_.minTurnVolts, headingReached);
+        headingReached =
+            pushFloorReached(headingReached, headingError, exit.headingErrorThresholdDeg);
+        const double turnOutput = withPushFloor(turnPID_.update(headingError, 0.0), headingError,
+                                                config_.minTurnVolts, headingReached);
 
         holonomicVolts(local.forwardIn * scale, local.lateralIn * scale, turnOutput, exit.maxVolts);
 
@@ -847,16 +829,16 @@ motion::MotionResult HolonomicDrivetrain::driveDistance(double inches, ExitCondi
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
-    // whether the push floor is off, see floorOff()
+    // whether the push floor is off, see pushFloorReached()
     bool reached = false;
 
     while (true) {
         const double traveledInches = degreesToInches(cornerAverageDegrees() - startDegrees);
         const double error = inches - traveledInches;
-        reached = floorOff(reached, error, exit.errorThreshold);
+        reached = pushFloorReached(reached, error, exit.errorThreshold);
 
-        const double output = atLeast(drivePID_.update(inches, traveledInches), error,
-                                      config_.minForwardVolts, reached);
+        const double output = withPushFloor(drivePID_.update(inches, traveledInches), error,
+                                            config_.minForwardVolts, reached);
 
         double correction = 0.0;
         if (config_.headingCorrectionKP != 0.0) {
@@ -901,17 +883,17 @@ motion::MotionResult HolonomicDrivetrain::turnToHeading(double headingDeg, ExitC
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorDeg = 0.0;
-    // whether the push floor is off, see floorOff()
+    // whether the push floor is off, see pushFloorReached()
     bool reached = false;
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
-        reached = floorOff(reached, error, exit.errorThreshold);
+        reached = pushFloorReached(reached, error, exit.errorThreshold);
 
         // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
         // as the measurement
         const double output =
-            atLeast(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached);
+            withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached);
 
         const WheelMix mix =
             capMix(mixHolonomic(/*throttle=*/0.0, /*strafe=*/0.0, output), exit.maxVolts);

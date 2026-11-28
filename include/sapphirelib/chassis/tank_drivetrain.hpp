@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <initializer_list>
 
+#include "pros/rtos.hpp"
 #include "sapphirelib/chassis/competition_watch.hpp"
 #include "sapphirelib/chassis/drivetrain_config.hpp"
 #include "sapphirelib/chassis/motor_group.hpp"
@@ -12,6 +13,7 @@
 #include "sapphirelib/motion/exit_tracker.hpp"
 #include "sapphirelib/motion/motion_config.hpp"
 #include "sapphirelib/motion/path.hpp"
+#include "sapphirelib/motion/target_approach.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
 #include "sapphirelib/odom/odometry.hpp"
 #include "sapphirelib/sensors/imu.hpp"
@@ -21,7 +23,12 @@ namespace sapphirelib::chassis {
 /**
  * @brief Tank (differential) drivetrain
  *
- * Works with just the IMU and drive encoders. For mecanum or X-drive, see HolonomicDrivetrain
+ * Works with just the IMU and drive encoders. For mecanum or X-drive, see HolonomicDrivetrain.
+ * Every side motor on one side is driven together, however many there are: a six-motor drive
+ * passes three ports a side
+ *
+ * The measured axis models (setAxisModels(), from Auto-Tune or TUNE.CFG) add velocity sticks
+ * (setDriverInputMode()) and approach()
  *
  * Every blocking motion returns a motion::MotionResult and logs a motion start/end event to the
  * running telemetry::Logger, if there is one
@@ -81,8 +88,14 @@ public:
     /**
      * @brief Drive with arcade controls
      *
+     * The mix is scaled so neither side goes past maxVolts, keeping the ratio between them, so a
+     * full stick turning still curves rather than flattening into a straight line. How each stick
+     * becomes volts depends on setDriverInputMode()
+     *
      * @param throttle forward/backward, -1 to 1
-     * @param turn rotation, -1 to 1
+     * @param turn rotation, -1 to 1. Positive turns right (clockwise)
+     * @param maxVolts the most either side gets, for a slower drive: past it, more stick doesn't
+     * go any faster. Clamped to 12
      *
      * @b Example
      * @code {.cpp}
@@ -90,7 +103,20 @@ public:
      *                     master.get_analog(ANALOG_RIGHT_X) / 127.0);
      * @endcode
      */
-    void arcade(double throttle, double turn);
+    void arcade(double throttle, double turn, double maxVolts = 12.0);
+
+    /**
+     * @brief Drive each axis at a voltage, before side mixing: left = forward + turn, right =
+     * forward - turn
+     *
+     * Not affected by setDriverInputMode(), so it's for characterization runs, calibration spins,
+     * and custom controllers. Scaled like arcade() so neither side goes past maxVolts
+     *
+     * @param forwardVolts forward/backward, in volts
+     * @param turnVolts rotation, in volts. Positive turns right (clockwise)
+     * @param maxVolts the most either side gets. Clamped to 12
+     */
+    void arcadeVolts(double forwardVolts, double turnVolts, double maxVolts = 12.0);
 
     /**
      * @brief Get the forward and turn voltage last commanded
@@ -104,6 +130,40 @@ public:
      * @return AxisVolts forward, strafe, and turn volts
      */
     AxisVolts appliedAxisVolts() const;
+
+    /**
+     * @brief Set how arcade() turns stick input into motor output. Safe to call from any task
+     *
+     * @param mode voltage or velocity
+     */
+    void setDriverInputMode(DriverInputMode mode);
+
+    /**
+     * @brief Get the driver input mode
+     */
+    DriverInputMode driverInputMode() const;
+
+    /**
+     * @brief Set the measured axis models, for DriverInputMode::velocity and approach()
+     *
+     * Safe to call from any task, e.g. when a tuning run finishes during driver control
+     *
+     * @param models forward and turn models
+     *
+     * @b Example
+     * @code {.cpp}
+     * drivetrain().setAxisModels({
+     *     .forward = {.kS = 0.30, .kV = 0.185, .kA = 0.035},
+     *     .turn = {.kS = 0.90, .kV = 0.020, .kA = 0.0015},
+     * });
+     * @endcode
+     */
+    void setAxisModels(TankAxisModels models);
+
+    /**
+     * @brief Get the axis models
+     */
+    TankAxisModels axisModels() const;
 
     /**
      * @brief Drive straight forward or backward a distance
@@ -124,6 +184,36 @@ public:
      * @endcode
      */
     motion::MotionResult driveDistance(double inches, ExitConditions exit = ExitConditions{1.0});
+
+    /**
+     * @brief How far the drive wheels have rolled forward, by their encoders. Thread-safe
+     *
+     * What driveDistance() measures with: both sides' average, in inches by the drive wheel
+     * diameter and gear ratio. Cumulative since the motors were last tared, so take the difference
+     * over a run
+     *
+     * @return double distance, in inches. Negative is backward
+     */
+    double forwardTravelIn() const;
+
+    /**
+     * @brief Get the drive wheel diameter distances are measured with. Thread-safe
+     *
+     * DrivetrainConfig::wheelDiameterIn, until setWheelDiameterIn()
+     *
+     * @return double diameter, in inches
+     */
+    double wheelDiameterIn() const;
+
+    /**
+     * @brief Change the drive wheel diameter, e.g. after calibrating it. Thread-safe
+     *
+     * driveDistance() measures with it from its next reading. Not saved: put it in
+     * DrivetrainConfig::wheelDiameterIn to keep it. See odom::calibrateWheelDiameterIn()
+     *
+     * @param wheelDiameterIn the new diameter, in inches. Ignored unless above 0
+     */
+    void setWheelDiameterIn(double wheelDiameterIn);
 
     /**
      * @brief Turn in place to a heading
@@ -159,11 +249,13 @@ public:
     /**
      * @brief Drive to a point on the field
      *
-     * Turns toward the point while driving. By default it backs up instead of spinning around
-     * when the point is more than 90 degrees behind; a forward or reverse direction turns that
-     * end toward the point however far round it is, turning before it drives, and gives way to
-     * the shorter one within a few inches so an overshoot backs (or creeps) onto the point
-     * instead of turning around. Doesn't control the final heading; see moveToPose()
+     * Turns toward the point while driving, driving only as hard as it faces the point (the cosine
+     * of the turn left), so a point well off to the side is turned onto before it's driven to,
+     * not circled. By default it backs up instead of spinning around when the point is more than
+     * 90 degrees behind; a forward or reverse direction turns that end toward the point however
+     * far round it is, and gives way to the shorter one within a few inches so an overshoot backs
+     * (or creeps) onto the point instead of turning around. Doesn't control the final heading;
+     * see moveToPose()
      *
      * @param xIn target x, in inches
      * @param yIn target y, in inches
@@ -275,6 +367,37 @@ public:
     motion::MotionResult followPath(const motion::Path& path, motion::PursuitConfig config);
 
     /**
+     * @brief Drive onto a target, turning to face it, at a steady speed through it to an end a
+     * little past it (see motion/target_approach.hpp)
+     *
+     * Takes over at the speed the robot already has. Every tick, refine (if given) may move the
+     * target, a camera that sees it, say. Forward is the forward axis model's feedforward plus
+     * trackingForwardPID() on how far the robot lags its speed reference; turn is
+     * trackingTurnPID() on the heading error to the target, plus the turn model's static friction
+     *
+     * @note needs the forward axis model (setAxisModels()). Like every motion, it ends
+     * (interrupted) if the competition mode changes under it
+     *
+     * @param target where the target is, as best known now
+     * @param odometry where to read the pose and velocity from
+     * @param config speeds, where it ends, and its timeout
+     * @param refine called every tick with the pose, to move the target. Empty keeps it still
+     * @return motion::MotionResult how the motion ended. finalError is the distance to the end.
+     * Aborted without the forward model
+     */
+    motion::MotionResult approach(motion::FieldPoint target, const odom::Odometry& odometry,
+                                  motion::ApproachConfig config = {},
+                                  motion::ApproachRefiner refine = {});
+
+    /**
+     * @brief approach(), using the odometry from setOdometry()
+     *
+     * @return motion::MotionResult how the motion ended. Aborted if no odometry was set
+     */
+    motion::MotionResult approach(motion::FieldPoint target, motion::ApproachConfig config = {},
+                                  motion::ApproachRefiner refine = {});
+
+    /**
      * @brief Stop the drivetrain
      *
      * @param mode brake mode to stop with. brake by default
@@ -297,13 +420,33 @@ public:
      */
     PID& turnPID();
 
+    /**
+     * @brief Get approach()'s forward PID: volts per inch the robot lags its speed reference (D:
+     * per in/s). Starts from the drive PID's settings
+     */
+    PID& trackingForwardPID();
+
+    /**
+     * @brief Get approach()'s turn PID: volts per degree of heading error. Starts from the turn
+     * PID's settings
+     */
+    PID& trackingTurnPID();
+
 private:
     MotorGroup left_;
     MotorGroup right_;
     sensors::Imu imu_;
     DrivetrainConfig config_;
+    // config_.wheelDiameterIn, until setWheelDiameterIn(): an atomic, since motions on other tasks
+    // read it while a calibration writes it
+    std::atomic<double> wheelDiameterIn_;
     PID drivePID_;
     PID turnPID_;
+    PID trackingForwardPID_;
+    PID trackingTurnPID_;
+
+    std::atomic<DriverInputMode> driverInputMode_{DriverInputMode::voltage};
+    mutable pros::MutexVar<TankAxisModels> axisModels_;
 
     // see setOdometry()
     const odom::Odometry* odometry_ = nullptr;
@@ -312,6 +455,9 @@ private:
     // mode change and a mutex held at that moment would stay locked
     std::atomic<double> appliedForwardVolts_{0.0};
     std::atomic<double> appliedTurnVolts_{0.0};
+
+    // one stick, -1 to 1, to axis volts for the current DriverInputMode
+    double stickVolts(double input, const MotorFeedforward& model) const;
 
     double degreesToInches(double degrees) const;
 

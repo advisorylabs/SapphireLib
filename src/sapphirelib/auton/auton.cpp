@@ -404,10 +404,11 @@ motion::MotionResult followTrajectory(const std::vector<motion::TrajectorySectio
 
 motion::MotionResult approach(double xIn, double yIn, motion::ApproachConfig config,
                               motion::ApproachRefiner refine) {
-    if (holonomic == nullptr) return holonomicOnly("approach");
     if (auto skip = begin("approach")) return *skip;
     config.maxVolts = limitedVolts(config.maxVolts);
-    return holonomic->approach({.xIn = xIn, .yIn = yIn}, *odometry, config, std::move(refine));
+    return onChassis([&](auto& drivetrain) {
+        return drivetrain.approach({.xIn = xIn, .yIn = yIn}, *odometry, config, std::move(refine));
+    });
 }
 
 bool planTrajectory(const std::vector<motion::TrajectorySection>& sections) {

@@ -18,7 +18,8 @@ enum class DriverInputMode {
 
     /**
      * stick position is a fraction of the axis's top speed, turned into volts through the
-     * measured model (see HolonomicAxisModels). Axes without a valid model fall back to voltage
+     * measured model (see HolonomicAxisModels and TankAxisModels). Axes without a valid model fall
+     * back to voltage
      */
     velocity,
 };
@@ -34,6 +35,20 @@ struct HolonomicAxisModels {
     MotorFeedforward forward;
     /** sideways axis model */
     MotorFeedforward strafe;
+    /** rotation axis model */
+    MotorFeedforward turn;
+};
+
+/**
+ * @brief Measured feedforward models for a tank chassis's two axes
+ *
+ * Forward in inches, turn in degrees, against the axis voltage before side mixing: forward is
+ * (left + right) / 2, turn is (left - right) / 2. Auto-Tune measures these (see
+ * tuning::characterizeAxis())
+ */
+struct TankAxisModels {
+    /** forward/backward axis model */
+    MotorFeedforward forward;
     /** rotation axis model */
     MotorFeedforward turn;
 };
@@ -60,11 +75,12 @@ struct DrivetrainConfig {
      * from when the motion first gets within the threshold until it's back past twice the
      * threshold: a hold that drifts just past it doesn't kick, but one knocked well off it (a
      * bump, or a robot twisted by what it's pressing on) is pushed back. 0 (the default) leaves an
-     * axis alone. HolonomicDrivetrain's driveDistance(), turnToHeading(), moveToPoint() and
-     * moveToPose() only
+     * axis alone. driveDistance(), turnToHeading(), moveToPoint() and moveToPose(), on either
+     * drivetrain; TankDrivetrain's moveToPoint() and moveToPose() floor only the forward push, and
+     * the turn only where moveToPose() turns in place at the end
      */
     double minForwardVolts = 0.0;
-    /** see minForwardVolts: sideways, for moveToPoint() and moveToPose() */
+    /** see minForwardVolts: sideways, for moveToPoint() and moveToPose(). Holonomic only */
     double minStrafeVolts = 0.0;
     /** see minForwardVolts: turning, for turnToHeading() and moveToPose()'s heading */
     double minTurnVolts = 0.0;
