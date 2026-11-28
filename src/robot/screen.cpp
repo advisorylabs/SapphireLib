@@ -121,20 +121,20 @@ private:
     double degPerS_ = 0.0;
 };
 
-// The face's eyes follow the drive's strafe: not at all under
-// kGazeDeadbandVolts, so a motion's small sideways corrections don't twitch
+// The face's eyes look the way the drive turns: not at all under
+// kGazeDeadbandVolts, so a motion's small steering corrections don't twitch
 // them, and all the way over from kGazeFullVolts.
 constexpr double kGazeDeadbandVolts = 1.0;
 constexpr double kGazeFullVolts = 6.0;
-// Positive strafe is the robot's right, which is the screen's right with the
+// Positive turn is to the robot's right, which is the screen's right with the
 // brain facing the back of the robot (toward the driver). Make this -1.0 if
 // the brain faces the front, so the eyes still look the way the robot goes.
 constexpr double kGazeSign = 1.0;
 
 /// Where the face looks, -1 (the screen's left) to 1 (its right), from the
-/// strafe volts last commanded: driver control and autonomous alike.
-double strafeGaze() {
-    const double volts = kGazeSign * drivetrain().appliedAxisVolts().strafe;
+/// turn volts last commanded: driver control and autonomous alike.
+double turnGaze() {
+    const double volts = kGazeSign * drivetrain().appliedAxisVolts().turn;
     const double over = std::abs(volts) - kGazeDeadbandVolts;
     if (over <= 0.0) return 0.0;
     return std::copysign(std::min(1.0, over / (kGazeFullVolts - kGazeDeadbandVolts)), volts);
@@ -144,13 +144,13 @@ double strafeGaze() {
 /// control under competition control, or from the Home page's Face button,
 /// and down at a tap. It squints while the lift climbs, winks as each score
 /// (R2) opens the claw, looks surprised when the IMU feels a bump, and looks
-/// the way the robot strafes.
+/// the way the robot turns.
 FaceScreen& face() {
     static LiftRiseWatch lift;
     static FaceScreen instance({
         .squinting = [] { return lift.rising(); },
         .winks = [] { return macros::scoreCount(); },
-        .gaze = &strafeGaze,
+        .gaze = &turnGaze,
         // TODO: tune BumpConfig::thresholdG (0.8g) if hits go unnoticed or
         // the robot's own driving looks surprised: the log's face,bump
         // events have each counted bump's size.
@@ -224,8 +224,6 @@ void buildScreen() {
         check("Front-right drive motor", ports::kFrontRight, DeviceKind::motor),
         check("Back-left drive motor", ports::kBackLeft, DeviceKind::motor),
         check("Back-right drive motor", ports::kBackRight, DeviceKind::motor),
-        check("Middle-left drive motor", ports::kMiddleLeft, DeviceKind::motor),
-        check("Middle-right drive motor", ports::kMiddleRight, DeviceKind::motor),
         check("IMU", ports::kImu, DeviceKind::imu),
         check("Vertical tracking wheel", ports::kVerticalTracking, DeviceKind::rotation),
         check("Horizontal tracking wheel", ports::kHorizontalTracking, DeviceKind::rotation),
@@ -263,7 +261,7 @@ void buildScreen() {
     // keep them).
     odometryPage->enableOffsetCalibration(
         drivetrain().imu(), &verticalWheel(), &horizontalWheel(),
-        [](double turn) { drivetrain().holonomicVolts(0.0, 0.0, turn * 12.0); });
+        [](double turn) { drivetrain().arcadeVolts(0.0, turn * 12.0); });
     // "Calibrate Sensors" button: spins one turn each way at ~45 deg/s with
     // the robot within 3 ft of a wall or a corner, or inside the box
     // config.hpp's kSensorCalibrationBox*In describe, fits where each
@@ -273,7 +271,7 @@ void buildScreen() {
     // into config.hpp's k*Sensor*In to keep it. Run Calibrate Offsets first:
     // the fit trusts odometry's record of the spin.
     odometryPage->enableSensorCalibration(
-        localizer(), [](double turn) { drivetrain().holonomicVolts(0.0, 0.0, turn * 12.0); },
+        localizer(), [](double turn) { drivetrain().arcadeVolts(0.0, turn * 12.0); },
         {.boxWidthIn = kSensorCalibrationBoxWidthIn, .boxDepthIn = kSensorCalibrationBoxDepthIn});
     gui.addPage(std::move(odometryPage));
     SAPPHIRELIB_LOG_INFO("init", "all pages built");

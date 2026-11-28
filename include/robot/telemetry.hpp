@@ -21,11 +21,11 @@ namespace robot {
 /// and the Home page says so.
 sapphirelib::telemetry::Logger& logger();
 
-/// Registers every channel this robot logs: the drivetrain's six PIDs
-/// ("drive", "turn", "hold", and the trajectory follower's "trackFwd",
-/// "trackStrafe", "trackTurn"), followTrajectory()'s plan and reference
-/// ("traj.plan", "traj"), the odometry pose ("odom"), the drivetrain's
-/// applied axis volts ("chassis"), the battery ("batt"), every motor's health
+/// Registers every channel this robot logs: the drivetrain's four PIDs
+/// ("drive", "turn", and approach()'s "trackFwd" and "trackTurn"), the
+/// localizer ("mcl", "mcl.beams", "mcl.state", "mcl.pts"), the odometry pose
+/// ("odom"), the drivetrain's applied axis volts ("chassis"; strafe_v is
+/// always 0 on the tank), the battery ("batt"), every motor's health
 /// ("motor.*"), the driver's controller ("driver", see logDriver()), and the
 /// macros' channels (macros::attachTelemetry(): "lift", "lift.act", "mech"),
 /// then starts the logger's tasks.

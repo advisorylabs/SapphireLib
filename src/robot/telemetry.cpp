@@ -27,7 +27,7 @@
 namespace robot {
 
 using sapphirelib::chassis::AxisVolts;
-using sapphirelib::chassis::HolonomicDrivetrain;
+using sapphirelib::chassis::TankDrivetrain;
 using sapphirelib::input::Axis;
 using sapphirelib::input::Controller;
 using sapphirelib::localization::BeamSample;
@@ -46,56 +46,6 @@ Channel* driverLog = nullptr;
 constexpr std::uint32_t kParticleEvery = 5;
 constexpr std::size_t kParticleRows = 4;
 constexpr std::size_t kParticlesPerRow = 6;
-
-// "traj.plan": at most about this many rows per trajectory (every few
-// samples, about 2in apart on a long path), plus its stops and its last
-// point. Written in one burst, so the channel's ring holds them all.
-constexpr std::size_t kPlanRows = 180;
-
-// followTrajectory()'s record: the plan once as it starts ("traj.plan"), and
-// the reference every tick ("traj"), so the analyzer can draw the plan under
-// a replay even when a match cut the motion short. A chain (a branch at
-// speed) adds each trajectory's plan as the robot carries on into it, its
-// times and sections running on from the one before. Called on the motion's
-// task; record() only copies into a ring.
-class TrajectoryLog : public sapphirelib::motion::TrajectoryObserver {
-public:
-    TrajectoryLog(Channel& plan, Channel& ticks) : plan_(plan), ticks_(ticks) {}
-
-    void onTrajectoryStart(const sapphirelib::motion::Trajectory& trajectory) override {
-        recordPlan(trajectory, 0.0, 0);
-    }
-
-    void onTrajectoryContinue(const sapphirelib::motion::Trajectory& trajectory, double startTimeS,
-                              std::size_t firstSection) override {
-        recordPlan(trajectory, startTimeS, firstSection);
-    }
-
-    void onTrackingTick(const sapphirelib::motion::TrackingTick& tick) override {
-        const auto& r = tick.reference;
-        ticks_.record({tick.referenceTimeS, r.xIn, r.yIn, r.headingDeg, r.forwardInPerS,
-                       r.strafeInPerS, r.omegaDegPerS, tick.feedforward.forward,
-                       tick.feedforward.strafe, tick.feedforward.turn, tick.errors.alongTrackIn,
-                       tick.paused ? 1.0 : 0.0, static_cast<double>(tick.section)});
-    }
-
-private:
-    Channel& plan_;
-    Channel& ticks_;
-
-    void recordPlan(const sapphirelib::motion::Trajectory& trajectory, double startTimeS,
-                    std::size_t firstSection) {
-        const auto& samples = trajectory.samples();
-        const std::size_t stride = (samples.size() + kPlanRows - 1) / kPlanRows;
-        for (std::size_t i = 0; i < samples.size(); ++i) {
-            const bool last = i + 1 == samples.size();
-            if (i % stride != 0 && !samples[i].stop && !last) continue;
-            const auto& s = samples[i];
-            plan_.record({startTimeS + s.tS, s.xIn, s.yIn, s.headingDeg, s.speedInPerS,
-                          static_cast<double>(firstSection + s.section), s.stop ? 1.0 : 0.0});
-        }
-    }
-};
 
 } // namespace
 
@@ -120,30 +70,15 @@ Logger& logger() {
 
 void startTelemetry() {
     Logger& log = logger();
-    HolonomicDrivetrain& chassis = drivetrain();
+    TankDrivetrain& chassis = drivetrain();
 
     // Every drivetrain controller, through the same accessors PidTunerPage
     // uses. Gains the tuner or Auto-Tune set later show up as G rows on their
     // own.
     log.pid("drive", chassis.drivePID());
     log.pid("turn", chassis.turnPID());
-    log.pid("hold", chassis.headingHoldPID());
     log.pid("trackFwd", chassis.trackingForwardPID());
-    log.pid("trackStrafe", chassis.trackingStrafePID());
     log.pid("trackTurn", chassis.trackingTurnPID());
-
-    // followTrajectory(): the plan once per trajectory, then the reference,
-    // the feedforward volts per axis, how far behind the robot was (lag, in),
-    // whether the plan waited for it, and the section, every tick. ref_t is
-    // the plan's clock, which stops while it waits.
-    Channel& planLog = log.channel("traj.plan", {"t_plan", "x", "y", "hdg", "v", "sec", "stop"},
-                                   {.capacity = 256, .decimals = 3});
-    Channel& trajLog = log.channel("traj",
-                                   {"ref_t", "ref_x", "ref_y", "ref_hdg", "ref_vf", "ref_vs",
-                                    "ref_w", "ff_f", "ff_s", "ff_t", "lag", "paused", "sec"},
-                                   {.decimals = 3});
-    static TrajectoryLog trajectoryLog(planLog, trajLog);
-    chassis.setTrajectoryObserver(&trajectoryLog);
 
     // x, y, heading at 100Hz: the corrected pose, what every motion drives by.
     // And raw_x, raw_y, the tracking wheels and IMU alone: fitting the chassis
@@ -253,6 +188,8 @@ void startTelemetry() {
     // only the loop's share, before mixing and heading correction): the
     // input side of the chassis's response, for fitting its model offline.
     // Read from the sampler task; appliedAxisVolts() is safe from any task.
+    // strafe_v stays, always 0 on the tank, so the tools read old and new
+    // logs alike.
     log.poll(
         "chassis", {"fwd_v", "strafe_v", "turn_v"}, 10,
         [drive = &chassis](double* values) {
@@ -288,13 +225,13 @@ void startTelemetry() {
     // Every motor's volts, current, temperature, speed and fault bits, 10
     // times a second: the evidence for a mechanism that faded mid-match (V5
     // motors cut their own power as they heat, and nothing else says so),
-    // one that stalled, and one that came unplugged (rows of NaN).
+    // one that stalled, and one that came unplugged (rows of NaN). On the
+    // tank, a drive motor whose current runs far above its side's other one
+    // while the side barely moves is fighting it: its sign is wrong.
     log.motor("motor.fl", ports::kFrontLeft);
     log.motor("motor.fr", ports::kFrontRight);
     log.motor("motor.bl", ports::kBackLeft);
     log.motor("motor.br", ports::kBackRight);
-    log.motor("motor.ml", ports::kMiddleLeft);
-    log.motor("motor.mr", ports::kMiddleRight);
     // motor.liftA, liftB, ...: however many the lift has, lettered as the
     // controller's LEFT readout letters them.
     for (std::size_t i = 0; i < ports::kLiftMotors.size(); ++i) {

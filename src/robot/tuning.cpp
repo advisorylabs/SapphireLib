@@ -3,9 +3,9 @@
  *
  * PidTunerPage wiring: the round-trip test motions, the Auto-Tune
  * experiments, and what happens with their results. Every characterization
- * run is also mirrored into the SD log (char.fwd/char.strafe/char.turn/
- * char.lift), so an axis can be refit offline from real runs. The telemetry
- * analyzer's Tune tab (tools/analyzer) does exactly that.
+ * run is also mirrored into the SD log (char.fwd/char.turn/char.lift), so an
+ * axis can be refit offline from real runs. The telemetry analyzer's Tune tab
+ * (tools/analyzer) does exactly that.
  *
  * Team 96671H: Hitmen
  */
@@ -15,14 +15,13 @@
 #include <cmath>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "robot/devices.hpp"
 #include "robot/macros.hpp"
 #include "robot/telemetry.hpp"
 #include "sapphirelib/control/feedforward.hpp"
 #include "sapphirelib/motion/pure_pursuit_math.hpp"
-#include "sapphirelib/motion/trajectory_generator.hpp"
+#include "sapphirelib/motion/target_approach.hpp"
 #include "sapphirelib/telemetry/characterization_tap.hpp"
 #include "sapphirelib/telemetry/event.hpp"
 #include "sapphirelib/util/log.hpp"
@@ -31,14 +30,12 @@ namespace robot {
 
 using sapphirelib::MotorFeedforward;
 using sapphirelib::chassis::DriverInputMode;
-using sapphirelib::chassis::HolonomicAxisModels;
+using sapphirelib::chassis::TankAxisModels;
 using sapphirelib::gui::PidTunerPage;
-using sapphirelib::motion::generateTrajectory;
+using sapphirelib::motion::ApproachConfig;
+using sapphirelib::motion::FieldPoint;
 using sapphirelib::motion::LocalOffset;
 using sapphirelib::motion::toLocalFrame;
-using sapphirelib::motion::TrajectoryConstraints;
-using sapphirelib::motion::TrajectoryResult;
-using sapphirelib::motion::TrajectorySection;
 using sapphirelib::odom::Pose;
 using sapphirelib::telemetry::Channel;
 using sapphirelib::telemetry::ChannelOptions;
@@ -51,6 +48,21 @@ using sapphirelib::tuning::MechanismCharacterizationConfig;
 using sapphirelib::tuning::ResponseSpec;
 
 namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// The point `aheadIn` straight ahead of `from`, on the field.
+FieldPoint ahead(const Pose& from, double aheadIn) {
+    const double rad = from.headingDeg * kPi / 180.0;
+    return {.xIn = from.xIn + aheadIn * std::sin(rad), .yIn = from.yIn + aheadIn * std::cos(rad)};
+}
+
+// A heading turned `byDeg` from `headingDeg`, wrapped to 0-360, as
+// turnToHeading() takes it.
+double turned(double headingDeg, double byDeg) {
+    const double wrapped = std::fmod(headingDeg + byDeg, 360.0);
+    return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
+}
 
 // Round-trip test motions for PidTunerPage: repeated "Run Test" taps don't
 // walk the robot off the field, since each one returns to where it started.
@@ -67,86 +79,56 @@ void turnTuningTest() {
     drivetrain().turnToHeading(0);
 }
 
-// For the three Track controllers: a trajectory out to a point 20in ahead
-// and 10in right, turning 45 degrees on the way, a stop, and straight back.
-// It uses all three axes at once, which is what the tracking gains are for,
-// and it's planned from the measured models, so it needs Auto-Tune's axes
-// first.
+// For the two Track controllers, approach()'s: an approach to a point 30in
+// straight ahead, a turn around, an approach back to the start, and a turn
+// back to the way it faced. approach() drives on the forward model, so it
+// needs Auto-Tune's Fwd first. Needs about 3ft clear ahead.
+constexpr double kTrackingTestIn = 30.0;
+const ApproachConfig kTrackingTestApproach{.cruiseInPerS = 30.0, .timeoutMs = 3000};
+
 void trackingTuningTest() {
     const Pose start = odometry().getPose();
-    const double rad = start.headingDeg * 3.14159265358979323846 / 180.0;
-    // 20in ahead and 10in to the right, on the field
-    const double outX = start.xIn + 20.0 * std::sin(rad) + 10.0 * std::cos(rad);
-    const double outY = start.yIn + 20.0 * std::cos(rad) - 10.0 * std::sin(rad);
-    const std::vector<TrajectorySection> chain{
-        {.waypoints = {{.xIn = start.xIn, .yIn = start.yIn, .headingDeg = start.headingDeg},
-                       {.xIn = outX, .yIn = outY, .headingDeg = start.headingDeg + 45.0}},
-         .stopAtEnd = true},
-        {.waypoints = {{.xIn = start.xIn, .yIn = start.yIn, .headingDeg = start.headingDeg}}},
-    };
-    const TrajectoryResult plan = generateTrajectory(chain, drivetrain().axisModels());
-    if (!plan.ok) {
-        SAPPHIRELIB_LOG_ERROR("tune", "tracking test: %s", plan.error.c_str());
-        return;
-    }
-    drivetrain().followTrajectory(plan.trajectory);
+    drivetrain().approach(ahead(start, kTrackingTestIn), odometry(), kTrackingTestApproach);
+    drivetrain().turnToHeading(turned(start.headingDeg, 180.0));
+    drivetrain().approach({.xIn = start.xIn, .yIn = start.yIn}, odometry(), kTrackingTestApproach);
+    drivetrain().turnToHeading(turned(start.headingDeg, 0.0));
 }
 
 // --- Wheel size for PidTunerPage ---
 //
-// The Wheel panel's Fwd drives the robot straight ahead and its Strafe
-// straight to the right; you tape-measure how far it really went, and it
-// corrects each wheel's diameter so an inch reads as an inch. Fwd corrects the
-// vertical tracking wheel (odometry, so every trajectory and moveTo*()) and
-// the drive wheels (driveDistance(), and the Asterisk's drift correction);
-// Strafe the horizontal tracking wheel. See
-// PidTunerPage::enableWheelCalibration().
+// The Wheel panel's Fwd drives the robot straight ahead; you tape-measure how
+// far it really went, and it corrects each wheel's diameter so an inch reads
+// as an inch: the vertical tracking wheel (odometry, so every moveTo*() and
+// approach()) and the drive wheels (driveDistance()). A tank can't strafe, so
+// there's no Strafe: the horizontal tracking wheel keeps config.hpp's
+// diameter. See PidTunerPage::enableWheelCalibration().
 
 constexpr double kWheelCalibrationDistanceIn = 48.0;
 
 // Gentle, so the drive wheels don't slip: their encoders would count the
-// slip as travel and the drive wheels would come out too small. At most 6V
-// planned and 24in/s^2 along the drive, about a second and a half to get
-// going.
-constexpr double kWheelCalibrationVolts = 6.0;
-constexpr double kWheelCalibrationAccelInPerS2 = 24.0;
+// slip as travel and the drive wheels would come out too small. At most 6V,
+// and 24in/s^2 up to 20in/s, about a second to get going.
+const ApproachConfig kWheelCalibrationApproach{.cruiseInPerS = 20.0,
+                                               .accelInPerS2 = 24.0,
+                                               .decelInPerS2 = 24.0,
+                                               .timeoutMs = 6000,
+                                               .maxVolts = 6.0};
 
-// The calibration's drives: a trajectory from wherever the robot faces to a
-// point aheadIn ahead and rightIn to the right, heading held, planned from the
-// axis models. Without models to plan from (no Auto-Tune yet), Fwd uses
-// driveDistance() instead, which measures by the drive wheels it's
-// calibrating, and Strafe moveToPoint(), which measures by odometry, so by the
-// horizontal wheel it's calibrating: still fine, since the page only compares
-// what each wheel read against the tape, however far that was.
-void wheelCalibrationDrive(double aheadIn, double rightIn) {
-    const Pose start = odometry().getPose();
-    const double rad = start.headingDeg * 3.14159265358979323846 / 180.0;
-    // aheadIn ahead and rightIn to the right, on the field
-    const double endX = start.xIn + aheadIn * std::sin(rad) + rightIn * std::cos(rad);
-    const double endY = start.yIn + aheadIn * std::cos(rad) - rightIn * std::sin(rad);
-    const std::vector<TrajectorySection> chain{
-        {.waypoints = {{.xIn = start.xIn, .yIn = start.yIn, .headingDeg = start.headingDeg},
-                       {.xIn = endX, .yIn = endY, .headingDeg = start.headingDeg}},
-         .constraints = TrajectoryConstraints{
-             .voltageBudget = kWheelCalibrationVolts,
-             .forward = {.maxAcceleration = kWheelCalibrationAccelInPerS2},
-             .strafe = {.maxAcceleration = kWheelCalibrationAccelInPerS2}}},
-    };
-    const TrajectoryResult plan = generateTrajectory(chain, drivetrain().axisModels());
-    if (plan.ok) {
-        drivetrain().followTrajectory(plan.trajectory);
+// The calibration's drive: an approach to the point aheadIn straight ahead,
+// on the forward model. Without one (no Auto-Tune yet), driveDistance()
+// instead, which measures by the drive wheels it's calibrating: still fine,
+// since the page only compares what each wheel read against the tape, however
+// far that was.
+void wheelCalibrationDrive(double aheadIn) {
+    if (drivetrain().axisModels().forward.valid()) {
+        drivetrain().approach(ahead(odometry().getPose(), aheadIn), odometry(),
+                              kWheelCalibrationApproach);
         return;
     }
-    if (rightIn == 0.0) {
-        SAPPHIRELIB_LOG_ERROR("tune", "wheel drive: %s; driving by the encoders instead",
-                              plan.error.c_str());
-        drivetrain().driveDistance(aheadIn);
-    } else {
-        SAPPHIRELIB_LOG_ERROR("tune", "wheel drive: %s; driving by odometry instead",
-                              plan.error.c_str());
-        drivetrain().moveToPoint(endX, endY, odometry(),
-                                 {.errorThreshold = 1.0, .maxVolts = kWheelCalibrationVolts});
-    }
+    SAPPHIRELIB_LOG_ERROR("tune", "wheel drive: no forward model; driving by the encoders instead");
+    drivetrain().driveDistance(aheadIn, {.errorThreshold = 1.0,
+                                         .timeoutMs = kWheelCalibrationApproach.timeoutMs,
+                                         .maxVolts = kWheelCalibrationApproach.maxVolts});
 }
 
 // A corrected diameter, over `pros terminal` and to the SD log, with where to
@@ -159,43 +141,38 @@ void logWheelDiameter(const char* wheel, const char* constant, double diameterIn
 
 // --- Auto-Tune for PidTunerPage ---
 //
-// Auto-Tune measures each axis below (forward, strafe, turn) by driving it
-// through short voltage ramps and steps, fits a model of it, and designs
-// every controller's gains from those models, see PidTunerPage's class
-// comment. It needs clear floor: each translation segment travels up to
-// kTranslationTravelIn from where it started (plus coasting), alternating
-// direction so the robot ends up roughly where it began, and the turn axis
-// spins in place for several seconds.
+// Auto-Tune measures each axis below (forward, turn) by driving it through
+// short voltage ramps and steps, fits a model of it, and designs every
+// controller's gains from those models, see PidTunerPage's class comment. It
+// needs clear floor: each forward segment travels up to kForwardTravelIn from
+// where it started (plus coasting), alternating direction so the robot ends
+// up roughly where it began, and the turn axis spins in place for several
+// seconds.
 //
 // Each experiment factory is called fresh every time Auto-Tune is tapped
-// (not once at startup), so translation is measured along whichever way the
+// (not once at startup), so forward is measured along whichever way the
 // chassis faces at the start of that run.
 //
-// TODO: the voltages and travel below are starting points, not measured for
-// this robot. If an axis reports "no fit", first check its sensor sign
-// (a positive voltage must make the measurement grow), then give it more
-// travel or voltage.
+// TODO: the voltages and travel below are the holonomic drive's starting
+// points, not measured for the tank. If an axis reports "no fit", first check
+// its sensor sign (a positive voltage must make the measurement grow), then
+// give it more travel or voltage.
 
-constexpr double kTranslationTravelIn = 30.0;
-constexpr double kTranslationStepVolts = 6.0;
+constexpr double kForwardTravelIn = 30.0;
+constexpr double kForwardStepVolts = 6.0;
 constexpr double kTurnStepVolts = 6.0;
 
-// How each controller should behave, see tuning::ResponseSpec. All three
-// are designed from the same axis measurements; only these specs differ.
+// How each controller should behave, see tuning::ResponseSpec. All are
+// designed from the same axis measurements; only these specs differ.
 constexpr ResponseSpec kDriveResponse{.settleTimeS = 0.6, .dampingRatio = 1.0};
 constexpr ResponseSpec kTurnResponse{.settleTimeS = 0.5, .dampingRatio = 1.0};
-// Softer on purpose: the hold turns the robot while a driver steers it
-// (HolonomicDrivetrain::holonomicHeadingHold()), and one that snaps back as
-// hard as an autonomous turn feels twitchy and fights them whenever the robot
-// gets bumped. Driver control doesn't use it at the moment.
-constexpr ResponseSpec kHeadingHoldResponse{.settleTimeS = 0.9, .dampingRatio = 1.0};
 // The lift, designed from its own measurement (with gravity), see
 // macros::liftExperiment(). Its loop runs at the 20ms opcontrol tick, which
 // the design allows for.
 constexpr ResponseSpec kLiftResponse{.settleTimeS = 0.5, .dampingRatio = 1.0};
-// followTrajectory()'s three PDs only correct what the feedforward missed,
-// so the errors stay small and they can be quicker than a step response.
-// A starting point; the delay check slows it down if the axis can't take it.
+// approach()'s two PIDs only correct what the feedforward missed, so the
+// errors stay small and they can be quicker than a step response. A starting
+// point; the delay check slows it down if the axis can't take it.
 constexpr ResponseSpec kTrackingResponse{.settleTimeS = 0.4, .dampingRatio = 1.0};
 
 // The char.* channels' rows arrive every 10ms (the runner's sample period)
@@ -203,9 +180,7 @@ constexpr ResponseSpec kTrackingResponse{.settleTimeS = 0.4, .dampingRatio = 1.0
 // ever falls behind.
 constexpr ChannelOptions kCharacterizationChannel{.capacity = 512};
 
-enum class TranslationAxis { forward, strafe };
-
-CharacterizationConfig translationExperiment(TranslationAxis axis) {
+CharacterizationConfig forwardExperiment() {
     // Captured by value into `measure` below, so every sample reads distance
     // along *this* run's starting heading. The open-loop voltages don't
     // hold heading, and the live heading can drift slightly over a run.
@@ -217,30 +192,23 @@ CharacterizationConfig translationExperiment(TranslationAxis axis) {
     const Pose reference = odometry().snapshot().rawPose;
 
     return CharacterizationConfig{
-        .actuate =
-            [axis](double volts) {
-                if (axis == TranslationAxis::forward) {
-                    drivetrain().holonomicVolts(volts, 0.0, 0.0);
-                } else {
-                    drivetrain().holonomicVolts(0.0, volts, 0.0);
-                }
-            },
+        .actuate = [](double volts) { drivetrain().arcadeVolts(volts, 0.0); },
         .measure =
-            [reference, axis] {
+            [reference] {
                 const Pose pose = odometry().snapshot().rawPose;
                 const LocalOffset local = toLocalFrame(pose.xIn - reference.xIn,
                                                        pose.yIn - reference.yIn, reference.headingDeg);
-                return axis == TranslationAxis::forward ? local.forwardIn : local.lateralIn;
+                return local.forwardIn;
             },
-        .stepVolts = kTranslationStepVolts,
-        .maxTravel = kTranslationTravelIn,
+        .stepVolts = kForwardStepVolts,
+        .maxTravel = kForwardTravelIn,
         .minSpeed = 2.0, // in/s
     };
 }
 
 CharacterizationConfig turnExperiment() {
     return CharacterizationConfig{
-        .actuate = [](double volts) { drivetrain().holonomicVolts(0.0, 0.0, volts); },
+        .actuate = [](double volts) { drivetrain().arcadeVolts(0.0, volts); },
         // Cumulative (unwrapped) heading, so a multi-turn spin reads as one
         // continuous position instead of jumping at the 0/360 seam.
         .measure = [] { return drivetrain().imu().getCumulativeHeadingDeg(); },
@@ -260,11 +228,10 @@ CharacterizationConfig logged(const char* axis, CharacterizationConfig experimen
 }
 
 // Installs one freshly measured axis on the drivetrain, for
-// DriverInputMode::velocity, and logs it over `pros terminal` and to the SD
-// log, the only places the strafe model shows up, since no PID tab entry
-// uses that axis. Not persisted; copy the logged numbers into a
+// DriverInputMode::velocity and approach(), and logs it over `pros terminal`
+// and to the SD log. Not persisted; copy the logged numbers into the
 // setAxisModels() call in initDevices() to keep them.
-void installModel(MotorFeedforward HolonomicAxisModels::*axis, const char* name,
+void installModel(MotorFeedforward TankAxisModels::*axis, const char* name,
                   const AxisCharacterization& result) {
     SAPPHIRELIB_LOG_INFO("tune", "%s: kS=%.4f kV=%.5f kA=%.5f R2=%.3f delay=%.0fms", name,
                          result.fit.model.kS, result.fit.model.kV, result.fit.model.kA,
@@ -274,7 +241,7 @@ void installModel(MotorFeedforward HolonomicAxisModels::*axis, const char* name,
     sapphirelib::telemetry::event("tune", "model,%s,kS=%.4f,kV=%.5f,kA=%.5f,r2=%.3f,delay_ms=%.0f",
                                   name, result.fit.model.kS, result.fit.model.kV,
                                   result.fit.model.kA, result.fit.rSquared, result.delayS * 1000.0);
-    HolonomicAxisModels models = drivetrain().axisModels();
+    TankAxisModels models = drivetrain().axisModels();
     models.*axis = result.fit.model;
     drivetrain().setAxisModels(models);
 }
@@ -303,33 +270,21 @@ void registerTuning(PidTunerPage& page) {
     // are wrapped; tuning/ doesn't know. Created here, during initialize(),
     // because registering a channel takes a mutex.
     Channel& forwardLog = logger().channel("char.fwd", {"volts", "pos"}, kCharacterizationChannel);
-    Channel& strafeLog = logger().channel("char.strafe", {"volts", "pos"}, kCharacterizationChannel);
     Channel& turnLog = logger().channel("char.turn", {"volts", "pos"}, kCharacterizationChannel);
     Channel& liftLog = logger().channel("char.lift", {"volts", "pos"}, kCharacterizationChannel);
 
     page.addAxis(
-        "Fwd",
-        [channel = &forwardLog] {
-            return logged("Fwd", translationExperiment(TranslationAxis::forward), *channel);
-        },
+        "Fwd", [channel = &forwardLog] { return logged("Fwd", forwardExperiment(), *channel); },
         [](const AxisCharacterization& result) {
-            installModel(&HolonomicAxisModels::forward, "Fwd", result);
-        });
-    page.addAxis(
-        "Strafe",
-        [channel = &strafeLog] {
-            return logged("Strafe", translationExperiment(TranslationAxis::strafe), *channel);
-        },
-        [](const AxisCharacterization& result) {
-            installModel(&HolonomicAxisModels::strafe, "Strafe", result);
+            installModel(&TankAxisModels::forward, "Fwd", result);
         });
     page.addAxis(
         "Turn", [channel = &turnLog] { return logged("Turn", turnExperiment(), *channel); },
         [](const AxisCharacterization& result) {
-            installModel(&HolonomicAxisModels::turn, "Turn", result);
+            installModel(&TankAxisModels::turn, "Turn", result);
         });
     // The lift: its own Auto-Tune group, so selecting Lift and tapping
-    // Auto-Tune runs only this (and selecting Drive, Turn or Hold only the
+    // Auto-Tune runs only this (and selecting Drive or Turn only the
     // drivetrain). Held samples are logged as NaN volts.
     page.addMechanismAxis(
         "Lift",
@@ -340,23 +295,16 @@ void registerTuning(PidTunerPage& page) {
         &installLiftModel);
     page.addController("Drive", drivetrain().drivePID(), &driveTuningTest, "Fwd", kDriveResponse);
     page.addController("Turn", drivetrain().turnPID(), &turnTuningTest, "Turn", kTurnResponse);
-    page.addController("Hold", drivetrain().headingHoldPID(), nullptr, "Turn",
-                       kHeadingHoldResponse);
     page.addController("Lift", macros::liftMechanism().pid(), &macros::liftTuningTest, "Lift",
                        kLiftResponse);
-    // followTrajectory()'s per-axis tracking PDs, each designed from its own
-    // axis, so strafing gets gains for the strafe model instead of borrowing
-    // the forward axis's.
+    // approach()'s two tracking PIDs, each designed from its own axis.
     page.addController("Track F", drivetrain().trackingForwardPID(), &trackingTuningTest, "Fwd",
-                       kTrackingResponse);
-    page.addController("Track S", drivetrain().trackingStrafePID(), &trackingTuningTest, "Strafe",
                        kTrackingResponse);
     page.addController("Track T", drivetrain().trackingTurnPID(), &trackingTuningTest, "Turn",
                        kTrackingResponse);
-    // Wheel: Fwd or Strafe 48in, tape it, Apply (see the Wheel size section
-    // above). Each tracking wheel is measured by the drive that rolls it: the
-    // vertical one by Fwd, the horizontal one by Strafe. The drive wheels only
-    // by Fwd: the drivetrain has one diameter for them, and driveDistance(),
+    // Wheel: Fwd 48in, tape it, Apply (see the Wheel size section above). The
+    // drive wheels and the vertical tracking wheel are both measured by it:
+    // the drivetrain has one diameter for its wheels, and driveDistance(),
     // the motion that measures by it, drives forward.
     page.enableWheelCalibration(
         {
@@ -377,19 +325,7 @@ void registerTuning(PidTunerPage& page) {
                      logWheelDiameter("Drive", "kDriveWheelDiameterIn", diameterIn);
                  }},
         },
-        [](double inches) { wheelCalibrationDrive(inches, 0.0); }, kWheelCalibrationDistanceIn);
-    page.enableStrafeCalibration(
-        {
-            {.name = "Horizontal",
-             .distanceIn = [] { return horizontalWheel().getDistanceIn(); },
-             .diameterIn = [] { return horizontalWheel().wheelDiameterIn(); },
-             .setDiameterIn =
-                 [](double diameterIn) {
-                     horizontalWheel().setWheelDiameterIn(diameterIn);
-                     logWheelDiameter("Horizontal", "kHorizontalWheelDiameterIn", diameterIn);
-                 }},
-        },
-        [](double inches) { wheelCalibrationDrive(0.0, inches); }, kWheelCalibrationDistanceIn);
+        &wheelCalibrationDrive, kWheelCalibrationDistanceIn);
     // Driver stick mode - see DriverInputMode. Velocity needs Auto-Tune's
     // models; until an axis has one, that axis quietly keeps voltage behavior.
     page.setToggle(

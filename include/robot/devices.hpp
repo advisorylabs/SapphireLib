@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "sapphirelib/chassis/holonomic_drivetrain.hpp"
+#include "sapphirelib/chassis/tank_drivetrain.hpp"
 #include "sapphirelib/localization/monte_carlo_localizer.hpp"
 #include "sapphirelib/odom/odometry.hpp"
 #include "sapphirelib/odom/rotation_tracking_wheel.hpp"
@@ -35,7 +35,7 @@ void initDevices();
 /// one, which is fine as long as initDevices() runs first: every task that
 /// calls these (odometry, the GUI's routines, autonomous, opcontrol) starts
 /// after it returns.
-sapphirelib::chassis::HolonomicDrivetrain& drivetrain();
+sapphirelib::chassis::TankDrivetrain& drivetrain();
 sapphirelib::odom::Odometry& odometry();
 sapphirelib::odom::RotationTrackingWheel& verticalWheel();
 sapphirelib::odom::RotationTrackingWheel& horizontalWheel();

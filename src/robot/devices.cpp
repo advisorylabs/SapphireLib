@@ -19,10 +19,9 @@
 namespace robot {
 
 using sapphirelib::PID;
-using sapphirelib::chassis::AsteriskConfig;
 using sapphirelib::chassis::DrivetrainConfig;
 using sapphirelib::chassis::Gearset;
-using sapphirelib::chassis::HolonomicDrivetrain;
+using sapphirelib::chassis::TankDrivetrain;
 using sapphirelib::localization::DistanceSensorConfig;
 using sapphirelib::localization::FieldMap;
 using sapphirelib::localization::MonteCarloLocalizer;
@@ -31,77 +30,40 @@ using sapphirelib::odom::OdometryConfig;
 using sapphirelib::odom::Pose;
 using sapphirelib::odom::RotationTrackingWheel;
 
-HolonomicDrivetrain& drivetrain() {
-    // Asterisk drivetrain: the standard 4 mecanum/X-drive corners plus a
-    // straight-facing 5th/6th center wheel pair (middle-left/middle-right)
-    // that add power during forward/backward driving and correct forward/
-    // back drift while strafing, see AsteriskConfig and setDriftSource()
-    // in initDevices(). The two sides' motors are mounted mirrored, so one
-    // side's ports are reversed in config.hpp.
-    //
-    // All six wheels are 2in and spin at 600rpm: the corners on blue
-    // cartridges, direct, and the center pair on 5.5W motors (fixed 200rpm)
-    // geared up 3:1, so the center wheels keep pace with the corners. The
-    // gearset must match the corners' cartridges, since driveDistance() and
-    // drift correction turn their encoder degrees into inches. The center
-    // motors take it too, but they're only ever driven by voltage and read
-    // for temperature, so it doesn't matter that theirs is really 200rpm.
-    static HolonomicDrivetrain instance(
-        ports::kFrontLeft, ports::kFrontRight, ports::kBackLeft, ports::kBackRight, Gearset::blue,
-        ports::kImu,
+TankDrivetrain& drivetrain() {
+    // A six-wheel tank on four motors: two a side, front and back, driven
+    // together. 2.75in wheels, omnis on the four corners and traction wheels
+    // in the middle, so it turns about the middle pair and the traction wheels
+    // keep it from being pushed sideways. Blue 600rpm cartridges geared down
+    // to 450rpm at the wheels (kDriveGearRatio): the gearset must match the
+    // cartridges, since driveDistance() turns their encoder degrees into
+    // inches by it and the ratio.
+    static TankDrivetrain instance(
+        {ports::kFrontLeft, ports::kBackLeft}, {ports::kFrontRight, ports::kBackRight},
+        Gearset::blue, ports::kImu,
         // The min*Volts push a motion on until it's first within its exit
-        // threshold. Each is over what starts the robot moving that way from
-        // rest, more than the axis model's kS (measured moving, see
-        // initDevices()): a turn sat 5.5 degrees short at 1.5V until it timed
-        // out (SL000028), and 1.6V took 0.9s over the last 6 (SL000022); 2.5V
-        // finishes 90 degree turns 1 degree short. The center wheels drag
-        // sideways: a move sat 1in off sideways at 2.2V (SL000028), 2.5V didn't
-        // strafe either (SL000024), and 3V only crept, about 1in/s, so two
-        // moves spent 2-3s on the last 1.5in (SL000029). Lower one if its
-        // motions overshoot the threshold, raise it if they still stall.
+        // threshold, over what starts the robot moving that way from rest
+        // (more than the axis model's kS, measured moving). TODO: the
+        // holonomic drive's numbers, a starting point: on it a turn sat 5.5
+        // degrees short at 1.5V until it timed out (SL000028), and 2.5V
+        // finished 90 degree turns 1 degree short. Lower one if its motions
+        // overshoot the threshold, raise it if they still stall short.
         DrivetrainConfig{.wheelDiameterIn = kDriveWheelDiameterIn,
-                         .externalGearRatio = 1.0,
+                         .externalGearRatio = kDriveGearRatio,
                          .headingCorrectionKP = 0.4,
                          .minForwardVolts = 1.0,
-                         .minStrafeVolts = 4.0,
                          .minTurnVolts = 2.5},
-        // Auto-Tune's gains for the PID page's Drive and Turn entries,
-        // designed from the axis models in initDevices(). kI/kD are
-        // continuous-time gains (per second), not per control tick, see
-        // PIDGains' comment. The heading hold and tracking PIDs start from
-        // these too, and initDevices() gives them their own.
+        // The PID page's Drive and Turn entries. TODO: the holonomic drive's
+        // Auto-Tune gains, a starting point for the tank's first drives: run
+        // Auto-Tune (Fwd and Turn) on the tank and copy its gains in. kI/kD
+        // are continuous-time gains (per second), not per control tick, see
+        // PIDGains' comment. approach()'s tracking PIDs start from these too,
+        // and initDevices() gives them their own.
         /*drivePIDConfig=*/
         PID::Config{.gains = {.kP = 2.086, .kI = 0.0, .kD = 0.396}, .outputLimit = 12.0},
         /*turnPIDConfig=*/
         PID::Config{.gains = {.kP = 0.2587, .kI = 0.0, .kD = 0.0125}, .outputLimit = 12.0},
-        /*imuHeadingScale=*/1.0,
-        /*asterisk=*/
-        // TODO: driftCorrectionKP starts conservative (volts per in/sec of
-        // sensed drift), tune it up on the real robot until sideways drift
-        // is corrected without the center wheels fighting an intentional
-        // strafe.
-        //
-        // turnContribution = 1.0 gives the center wheels full rotational
-        // authority, so they drive every turn instead of coasting through
-        // it. These are 5.5W motors against 11W corners; if they end up
-        // saturating and dragging on fast turns, walk this down rather than
-        // to 0.
-        //
-        // thermalCompensation = 1.0 has the center wheels make up whatever the
-        // corner motors stop delivering as they heat up, both the plain loss
-        // of speed when the corners derate together, and the forward/back
-        // drift and twist that one derated corner throws into a strafe.
-        // maxThermalCorrectionVolts caps how much they'll be asked for on top
-        // of their normal share; 6V is half a motor's range, which leaves the
-        // smaller 5.5W center motors margin before they're the ones
-        // overheating. Works alongside driftCorrectionKP above, not instead of
-        // it: this corrects ahead of the drift, that one cleans up what's left.
-        AsteriskConfig{.middleLeftPort = ports::kMiddleLeft,
-                       .middleRightPort = ports::kMiddleRight,
-                       .driftCorrectionKP = 0.5,
-                       .turnContribution = 1.0,
-                       .thermalCompensation = 1.0,
-                       .maxThermalCorrectionVolts = 6.0});
+        /*imuHeadingScale=*/1.0);
     return instance;
 }
 
@@ -260,7 +222,7 @@ MonteCarloLocalizer& localizer() {
 
 void initDevices() {
     // Blocks until the IMU finishes calibrating (~2-3s).
-    HolonomicDrivetrain& chassis = drivetrain();
+    TankDrivetrain& chassis = drivetrain();
     if (chassis.imu().calibrated()) {
         SAPPHIRELIB_LOG_INFO("init", "chassis ready (IMU calibrated)");
     } else {
@@ -270,10 +232,6 @@ void initDevices() {
         SAPPHIRELIB_LOG_ERROR("init", "chassis ready, but the IMU on port %u didn't calibrate",
                               static_cast<unsigned>(ports::kImu));
     }
-    // HolonomicDrivetrain zeros its field heading at construction time, so
-    // the field-centric driver control in driver.cpp is already field-centric
-    // from here on.
-
     odometry().startTask();
     SAPPHIRELIB_LOG_INFO("init", "odometry task started");
 
@@ -284,14 +242,6 @@ void initDevices() {
     // the simulator briefly latched onto the wrong spot on the way.
     localizer().startTask(localizerPeriodMs());
     SAPPHIRELIB_LOG_INFO("init", "localizer task started");
-
-    // Center wheels read the same vertical tracking wheel Odometry uses to
-    // detect forward/back drift while strafing, reading a sensor from two
-    // places is safe, only commanding a motor from two places would
-    // conflict. Passing odometry lets drift correction read the wheel's
-    // (live-recalibratable) verticalOffsetIn, so turning while strafing
-    // doesn't read as drift.
-    chassis.setDriftSource(&verticalWheel(), &odometry());
 
     // The pose source for moveToPoint(x, y) and the other motions that don't
     // take one. Set here, before anything can run a motion, because it isn't
@@ -324,28 +274,22 @@ void initDevices() {
     vision::initialize();
 
     // Auto-Tune's measured axis models (its readout and the SD log print
-    // them), for velocity sticks and trajectories. TUNE.CFG's model.* lines
-    // override them below.
+    // them), for velocity sticks and approach(). TODO: the holonomic drive's,
+    // kept so approach() has something to run on until the tank is measured:
+    // its forward top speed is close to the tank's (about 65in/s), its turn
+    // isn't, and it had the 5.5W pair's power on top of the four 11W motors
+    // the tank has, so the tank's kA will come out higher. Run Auto-Tune's
+    // Fwd and Turn on the tank and copy them in here.
+    // TUNE.CFG's model.* lines override them below.
     chassis.setAxisModels({
         .forward = {.kS = 0.30, .kV = 0.1698, .kA = 0.0383},
-        .strafe = {.kS = 2.21, .kV = 0.3234, .kA = 0.0838},
         .turn = {.kS = 1.10, .kV = 0.0318, .kA = 0.0019},
     });
 
-    // Auto-Tune's gains for the PID page's other entries (Drive and Turn are
-    // in drivetrain()). Hold's kD is 0 by design: at its slow 0.9s settle,
-    // the turn axis's own drag already damps it. TUNE.CFG's pid.* lines
-    // override these below.
-    chassis.headingHoldPID().setGains({.kP = 0.0798, .kI = 0.0, .kD = 0.0});
+    // approach()'s tracking PIDs (the PID page's Track F and Track T): the
+    // holonomic drive's Auto-Tune gains, a starting point like the ones in
+    // drivetrain(). TUNE.CFG's pid.* lines override these below.
     chassis.trackingForwardPID().setGains({.kP = 2.086, .kI = 0.0, .kD = 0.396});
-    // Strafe by hand, not Auto-Tune's 17.817/2.120: that designs each Track axis for the same
-    // 0.4s response from its linear model, and this axis has 2.2V of static friction the design
-    // doesn't see. Saturating at 0.7in of error, it banged between +12V and -12V every 0.1-0.2s
-    // with under 1.2in of error (SL000069: the zig-zag into the second Pin, and the scatter left
-    // and right of it from run to run). The simulator, on the robot's models, reverses half as
-    // often at 6.0, and the Triple Pin on trajectories still landed all three Pins within 0.3in.
-    // An Auto-Tune saved to TUNE.CFG overrides this, so leave pid.trackStrafe out of it.
-    chassis.trackingStrafePID().setGains({.kP = 6.0, .kI = 0.0, .kD = 1.1});
     chassis.trackingTurnPID().setGains({.kP = 0.405, .kI = 0.0, .kD = 0.024});
 
     // TUNE.CFG's gains, axis models and lift gravity, over the values above

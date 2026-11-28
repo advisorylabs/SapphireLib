@@ -20,24 +20,32 @@
 namespace robot::ports {
 
 // --- Drivetrain (see devices.cpp) ---
-// The four mecanum/X-drive corners, plus the Asterisk's straight-facing
-// center pair. The right side is reversed: with the left reversed instead,
-// as on the test chassis, the whole drive ran backward. With the wheels off
-// the ground, full forward on the left stick must spin all six forward; if
-// one wheel doesn't, flip just its sign.
+// A six-wheel tank on four motors: two a side, front and back, driven
+// together (TankDrivetrain), geared to all three of their side's wheels. The
+// right side is reversed, as the holonomic drive's was.
+//
+// TODO: these are the old holonomic drive's four corner ports (its 11W
+// motors; the 5.5W middle pair on 5 and 7 is gone), kept for the tank as a
+// starting point; check them on this robot before it drives. A side's two
+// motors are geared to each other, so one with the wrong sign doesn't just
+// spin backward: it fights the other, stalls them both, and heats up. So
+// check them one at a time first: with the wheels off the ground, unplug one
+// of a side's two motors and push the left stick gently forward. That side's
+// wheels must spin forward; if they don't, flip the sign of the one still
+// plugged in. Then the other one. With all four in, full forward on the left
+// stick must spin every wheel forward.
 constexpr std::int8_t kFrontLeft = 9;
 constexpr std::int8_t kFrontRight = -19;
 constexpr std::int8_t kBackLeft = 2;
 constexpr std::int8_t kBackRight = -20;
-constexpr std::int8_t kMiddleLeft = 5;
-constexpr std::int8_t kMiddleRight = -7;
 constexpr std::uint8_t kImu = 4;
 
 // --- Odometry tracking wheels (rotation sensors) ---
 // Vertical is reversed, as it had to be on the test chassis; see its
 // constructor in devices.cpp. TODO: confirm both on this robot: on the Odom
-// page, driving forward must raise Y and strafing right must raise X.
-// Negate whichever one goes the wrong way.
+// page, facing 0, driving forward must raise Y, and pushing the robot to its
+// right by hand must raise X (a tank can't strafe). Negate whichever one goes
+// the wrong way.
 constexpr std::int8_t kVerticalTracking = -6;
 constexpr std::int8_t kHorizontalTracking = 3;
 
@@ -104,21 +112,30 @@ constexpr std::uint8_t kVision = 18;
 namespace robot {
 
 // --- Practice mode (the Home page's Practice button, driver.cpp) ---
-// While practice mode is on, pushing any drive stick (forward, strafe, or
-// turn) past this percent of full power cuts the drive motors' power, and it
+// While practice mode is on, pushing either drive stick (forward or turn)
+// past this percent of full power cuts the drive motors' power, and it
 // comes back once every drive stick is under it again. The percent is of
 // the power the stick asks for, after the joystick curve, so it's what the
 // motors would get. 100 never cuts.
 constexpr double kPracticeMaxThrottlePct = 80.0;
 
 // --- Drivetrain and odometry geometry ---
-// All six drive wheels, at 600rpm (see the gearset in devices.cpp).
-constexpr double kDriveWheelDiameterIn = 2.0;
+// All six drive wheels: omnis on the four corners, traction wheels on the
+// middle pair. The PID page's Wheel calibration (Fwd) measures it; nominal
+// until then.
+constexpr double kDriveWheelDiameterIn = 2.75;
+// Motor turns per wheel turn: blue 600rpm cartridges geared down to 450rpm at
+// the wheels, about 65in/s at free speed. driveDistance() turns the motors'
+// encoder degrees into inches by it.
+constexpr double kDriveGearRatio = 600.0 / 450.0;
 
 // Each tracking wheel's diameter: odometry distance along that wheel is
-// directly proportional to it. The PID page's Wheel calibration measures
-// them, Fwd the vertical wheel and Strafe the horizontal one; it applies
-// them until the program restarts, and the terminal logs each to copy here.
+// directly proportional to it. The PID page's Wheel calibration (Fwd)
+// measures the vertical one; it applies it until the program restarts, and
+// the terminal logs it to copy here. A tank can't strafe, so nothing
+// measures the horizontal one: it only rolls as the robot turns (which its
+// offset, below, accounts for) or gets shoved sideways. Give it the
+// vertical's number if they're the same wheel.
 constexpr double kVerticalWheelDiameterIn = 2.043;
 constexpr double kHorizontalWheelDiameterIn = 2.043;
 

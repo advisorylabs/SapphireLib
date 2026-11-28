@@ -21,7 +21,7 @@ namespace robot {
 
 using sapphirelib::MotorFeedforward;
 using sapphirelib::PIDGains;
-using sapphirelib::chassis::HolonomicAxisModels;
+using sapphirelib::chassis::TankAxisModels;
 using sapphirelib::localization::LocalizerConfig;
 using sapphirelib::localization::LocalizerSetting;
 using sapphirelib::telemetry::cardInserted;
@@ -40,13 +40,17 @@ namespace {
 constexpr std::uint32_t kDefaultLocalizerPeriodMs = 33;
 
 // Everything this robot's TUNE.CFG may set besides mcl.*: the PID page's
-// seven controllers (by their telemetry channel names), Auto-Tune's three
-// drive axes, the lift's gravity volts, and the localizer's update period.
-// The analyzer writes exactly these keys (tools/analyzer/js/tunefile.js).
+// five controllers (by their telemetry channel names), Auto-Tune's two drive
+// axes, the lift's gravity volts, and the localizer's update period. Since
+// the tank, a file with the holonomic drive's keys (pid.hold, pid.trackStrafe,
+// model.strafe) is rejected whole, and the code's tuning runs instead: the
+// screen's Tune line says which line. Delete them, and their old gains with
+// them, which were for the other chassis. TODO: the analyzer still writes
+// them (tools/analyzer/js/tunefile.js).
 TuneSchema schema() {
     return TuneSchema{
-        .pids = {"drive", "turn", "hold", "lift", "trackFwd", "trackStrafe", "trackTurn"},
-        .models = {"fwd", "strafe", "turn"},
+        .pids = {"drive", "turn", "lift", "trackFwd", "trackTurn"},
+        .models = {"fwd", "turn"},
         .values = {{.key = "lift.gravityVolts", .min = -12.0, .max = 12.0},
                    {.key = "mcl.periodMs", .min = 10.0, .max = 1000.0, .whole = true}},
     };
@@ -135,25 +139,22 @@ void applyTuneProfile() {
     };
     setGains("drive", drivetrain().drivePID());
     setGains("turn", drivetrain().turnPID());
-    setGains("hold", drivetrain().headingHoldPID());
     setGains("lift", macros::liftMechanism().pid());
     setGains("trackFwd", drivetrain().trackingForwardPID());
-    setGains("trackStrafe", drivetrain().trackingStrafePID());
     setGains("trackTurn", drivetrain().trackingTurnPID());
 
-    // Axis models for DriverInputMode::velocity, as Auto-Tune would install
-    // them (tuning.cpp's installModel()).
-    HolonomicAxisModels models = drivetrain().axisModels();
+    // Axis models for DriverInputMode::velocity and approach(), as Auto-Tune
+    // would install them (tuning.cpp's installModel()).
+    TankAxisModels models = drivetrain().axisModels();
     bool modelsChanged = false;
-    const auto setModel = [&](const char* name, MotorFeedforward HolonomicAxisModels::* axis) {
+    const auto setModel = [&](const char* name, MotorFeedforward TankAxisModels::* axis) {
         if (const MotorFeedforward* model = tuning.model(name)) {
             models.*axis = *model;
             modelsChanged = true;
         }
     };
-    setModel("fwd", &HolonomicAxisModels::forward);
-    setModel("strafe", &HolonomicAxisModels::strafe);
-    setModel("turn", &HolonomicAxisModels::turn);
+    setModel("fwd", &TankAxisModels::forward);
+    setModel("turn", &TankAxisModels::turn);
     if (modelsChanged) drivetrain().setAxisModels(models);
 
     // Only the constant term: the lift is an elevator (see macros.cpp).
@@ -205,18 +206,17 @@ void describeTuning(sapphirelib::telemetry::Logger& logger) {
         default: logger.addMeta("tune", "none"); break;
     }
 
-    // The axis models trajectories plan with, file or code (setAxisModels() in initDevices()),
+    // The axis models approach() drives with, file or code (setAxisModels() in initDevices()),
     // as TUNE.CFG's model.* lines write them, so the tools plan and refine with the robot's own
-    // without a TUNE.CFG. Only measured ones: an axis with none plans nothing anyway. An
-    // Auto-Tune later in the run logs its own (tuning.cpp's installModel()).
-    const HolonomicAxisModels models = drivetrain().axisModels();
+    // without a TUNE.CFG. Only measured ones. An Auto-Tune later in the run logs its own
+    // (tuning.cpp's installModel()).
+    const TankAxisModels models = drivetrain().axisModels();
     const auto addModel = [&logger](const char* name, const MotorFeedforward& model) {
         if (!model.valid()) return;
         const std::string text = number(model.kS) + "," + number(model.kV) + "," + number(model.kA);
         logger.addMeta((std::string("model.") + name).c_str(), text.c_str());
     };
     addModel("fwd", models.forward);
-    addModel("strafe", models.strafe);
     addModel("turn", models.turn);
 
     // The localizer's settings in full, so a log can be tuned from without

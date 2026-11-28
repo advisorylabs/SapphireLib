@@ -29,9 +29,8 @@ sapphirelib::input::Controller& controller();
 /// autocycle.hpp) or a GUI routine (see screenBusy()) is driving the chassis,
 /// so the two never fight over the motors.
 ///
-/// Holonomic split arcade, robot-centric: left stick Y drives forward and
-/// back, left stick X strafes, right stick X turns.
-///   - The higher the lift, the slower the drive: no wheel gets more than
+/// Split arcade: left stick Y drives forward and back, right stick X turns.
+///   - The higher the lift, the slower the drive: no side gets more than
 ///     macros::driveMaxVolts(), 12V with the lift down and 7V at its full
 ///     height, and 5.75V while clawSpeed is on (R1+R2, see macros.hpp). Past
 ///     that, more stick goes no faster.

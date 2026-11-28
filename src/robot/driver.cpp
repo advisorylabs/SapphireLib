@@ -60,24 +60,21 @@ bool practiceCutsPower(Controller& controller) {
         practiceCut = false;
         return false;
     }
-    const double largest =
-        std::max({std::fabs(stick(controller, Axis::leftY)),
-                  std::fabs(stick(controller, Axis::leftX)),
-                  std::fabs(stick(controller, Axis::rightX))});
+    const double largest = std::max(std::fabs(stick(controller, Axis::leftY)),
+                                    std::fabs(stick(controller, Axis::rightX)));
     const bool over = largest * 100.0 > kPracticeMaxThrottlePct;
     if (over && !practiceCut) controller.rumble(".");
     practiceCut = over;
     return over;
 }
 
-// Holonomic split arcade: the left stick drives and strafes, the right stick
-// turns. Robot-centric.
+// Split arcade: the left stick drives forward and back, the right stick
+// turns.
 //
 // axis() reads 0 while the controller is disconnected, so a dropped
 // controller stops the chassis instead of leaving it on its last reading.
 void driveArcade(const Controller& controller, double maxVolts) {
-    drivetrain().holonomic(stick(controller, Axis::leftY), stick(controller, Axis::leftX),
-                           stick(controller, Axis::rightX), maxVolts);
+    drivetrain().arcade(stick(controller, Axis::leftY), stick(controller, Axis::rightX), maxVolts);
 }
 
 // X and UP on their own work the LEDs, but together they're X+UP's auton
@@ -111,7 +108,7 @@ bool practiceMode() { return practice.load(); }
 void drive(Controller& controller) {
     if (practiceCutsPower(controller)) {
         // Zero volts, so the drive coasts, as with the power off.
-        drivetrain().holonomicVolts(0.0, 0.0, 0.0);
+        drivetrain().arcadeVolts(0.0, 0.0);
     } else {
         driveArcade(controller, macros::driveMaxVolts());
     }

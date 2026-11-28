@@ -55,9 +55,9 @@ void tuningTest() {
     drive(-48);
 }
 
-// Odometry and the point motions: a 24in square, holding the heading on
-// every side (a holonomic drive strafes the sideways ones), the second side
-// chained into the third without stopping, then home.
+// Odometry and the point motions: a 24in square, turning to face each corner
+// as it drives to it, the second side chained into the third without
+// stopping, then home.
 void odomTest() {
     setPose(0, 0, 0);
     moveToPoint(0, 24);
@@ -98,6 +98,10 @@ void pathExample() {
 // (point 3), where the claw closes again. A point the plan never reaches
 // (held up until the motion timed out) ends the routine there, so the claw
 // never opens short of where it should. Needs about 30in clear ahead.
+//
+// Holonomic only for now: on the tank, followTrajectory() says so on the
+// terminal and the routine ends at once, until the tank's trajectory follower
+// (RAMSETE) lands.
 const std::vector<TrajectorySection> kTrajectoryExample{
     {.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 12}, {.xIn = 0, .yIn = 24}},
      .stopAtEnd = true},
@@ -267,10 +271,12 @@ void triplePin() {
 // No wall resets, and the localizer's corrections off (setMcl(false)): odometry alone carries the
 // routine from the rams at the start.
 //
-// In the simulator, with the robot's Auto-Tune models, these gains and push floors (devices.cpp),
-// and its 13.75 x 17in size, it stacks all three within 0.25in of the goal's middle, the last at
-// 13.3s, done at 13.9s; it stops within 0.5in of every stop, and touches nothing but the goal
-// coming into the aligner (1.5in clear of it otherwise).
+// In the simulator, on the holonomic drive, with its Auto-Tune models, gains and push floors, and
+// its 13.75 x 17in size, it stacked all three within 0.25in of the goal's middle, the last at
+// 13.3s, done at 13.9s; it stopped within 0.5in of every stop, and touched nothing but the goal
+// coming into the aligner (1.5in clear of it otherwise). TODO: none of that is checked on the
+// tank yet. Every drive here already faces where it goes, so the route carries over, but the
+// timings and the stops need the tank simulator and the tank's own Auto-Tune.
 
 // Where a Goal and a Pin stop in the front of the robot. The front edge is kFrontIn ahead of the
 // tracking center, and the goal aligner's back kAlignerDepthIn behind that; a Goal (5.61in across
@@ -293,11 +299,12 @@ const Options kTurn{.chain = true};
 // Onto the goal (ontoGoal()): an approach (auton::approach()) facing the goal's middle, at
 // kGoalApproach.cruiseInPerS, ending kGoalShortIn short of where the goal seats, then the press:
 // on at no more than 6V until the goal stops the robot and the timeout ends it, so the goal, not
-// odometry, is the stop. Not a moveToPoint(): that holds the heading the turn left it on, a few
-// degrees off, and in the simulator the goal landed 1 to 3in off the aligner's middle, past the
-// 1.25in it catches. The approach ending further than kGoalPressReachIn from its end means
+// odometry, is the stop. Not a moveToPoint(): on the holonomic drive that held the heading the turn
+// left it on, a few degrees off, and in the simulator the goal landed 1 to 3in off the aligner's
+// middle, past the 1.25in it catches; and it slows all the way onto its point, where the approach
+// holds its speed. The approach ending further than kGoalPressReachIn from its end means
 // something stopped the robot well short of the goal: no press and no score, and the Pin stays in
-// the claw for driver control.
+// the claw for driver control. So does an approach that couldn't run at all (no forward model).
 constexpr double kGoalShortIn = 1.0;
 const sapphirelib::motion::ApproachConfig kGoalApproach{.cruiseInPerS = 30.0,
                                                         .accelInPerS2 = 120.0,
@@ -374,7 +381,13 @@ sapphirelib::motion::FieldPoint shortOf(const sapphirelib::odom::Pose& from, dou
 // how far short.
 bool ontoGoal(double goalXIn, double goalYIn) {
     turnToPoint(goalXIn, goalYIn, kTurn);
-    const double shortIn = approach(goalXIn, goalYIn, kGoalApproach).finalError;
+    const sapphirelib::motion::MotionResult run = approach(goalXIn, goalYIn, kGoalApproach);
+    // aborted, it never moved, and its finalError of 0 doesn't mean it got there
+    if (run.reason == sapphirelib::motion::ExitReason::aborted) {
+        sapphirelib::telemetry::event("auton", "no_score,approach_aborted");
+        return false;
+    }
+    const double shortIn = run.finalError;
     if (shortIn > kGoalPressReachIn) {
         sapphirelib::telemetry::event("auton", "no_score,short_in=%.1f", shortIn);
         return false;
