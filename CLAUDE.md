@@ -38,21 +38,44 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Drive/turn PIDs and axis models are the old holonomic placeholders: run Auto-Tune (Fwd, Turn)
   first. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).
-- TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. TODO: the analyzer's
-  tunefile.js still writes the holonomic keys (pid.hold, pid.trackStrafe, model.strafe).
+- TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. The analyzer's
+  tunefile.js ROBOT_SCHEMA is tune.cpp's schema() (its test reads tune.cpp).
 - Find Start (findStartPose) is untested on the robot; a wide beam cone is the likely error.
 
+## Tank trajectories (2026-11-27, sim only, untested on the robot)
+- motion/tank_path.cpp (quintic Hermite, heading = tangent, curvature 0 at stops),
+  generateTrajectory(sections, TankAxisModels) (shares the holonomic speed planner: |F|+|T| <=
+  budget is the per-side limit; maxLateralAccelInPerS2 off by default), motion/tank_tracking.cpp
+  (RAMSETE default, LTV unicycle via setTrajectoryTracking(); hold at the end = drivePID along the
+  heading + turnPID). TrajectorySection::direction: a run between stops leads with one end;
+  automatic backs up when the run's first point is behind.
+- Defaults from the sim: RAMSETE b = 20/m^2 (WPILib's 2 left 2.5in), LTV lateral 2.46in, velocity
+  kP 0.1 V/(in/s) and 0.01 V/(deg/s). Not in TUNE.CFG; no Paths-tab UI for direction.
+- strafe() stays holonomic only. Sim: "Tank trajectory tour" routine; the Paths tab plans for the
+  Robot tab's chassis.
+
+## MCL for the tank (2026-11-28, sim only, untested on the robot)
+- The tank's real problem was heading, not turning: it reads walls at a slant, where an IMU heading
+  error moves a reading by range * tan(slant). headingBlurIn() (wall_reset.cpp) widens such
+  readings' noise (LocalizerConfig::headingSigmaDeg 0.5, turnJitterMs 10). Plus wheel-scale
+  particles (Particle::scale, WheelScaleConfig), sensor resetting (RecoveryConfig::fromSensors,
+  only once <=1 reading agrees within 1.5 sigma: else unmapped elements threw it 29in), adaptive
+  correction rate (gap / 0.25s within 4..18 in/s; tune.cpp's 18 override is now the default),
+  robot period 30ms. Bare ParticleFilterConfig keeps them off (golden run unchanged).
+- Sim bars now tank 1.0 / 2.5 (holonomic's). 10 seeds: tank end <=1.03in, worn worst 2.2 avg / 2.8
+  max (was 2.8 / 3.6), bump back in 0.65s (was 1.7s). Leftover: Square laps ends ~1in off after
+  1080 deg of turning on the sim IMU's 0.3% scale error; calibrate the IMU scale on the robot.
+- Sim fix: the localizer ran when timeMs % period == 0 on 10ms ticks, so 33ms meant every 330ms.
+- Judge MCL changes over 10 seeds x {tour, laps, sprints, tankTrajectory} x both drives, plus the
+  worn-wheel tour and a 7in bump: seed 7 alone (the tests') hides the tails.
+
 ## Plan
-1. Tank trajectory generator (quintic Hermite, heading = tangent, per-side voltage budget,
-   lateral-accel cap off by default) and a RAMSETE follower (feedback law swappable for LTV
-   unicycle). followTrajectory/strafe are holonomic-only until then. No MPC; no Kalman filter on
-   top of MCL.
-2. MCL for the tank. A tank turns while driving: 46% of its beam readings come above 30 deg/s
-   (9% holonomic), and mid-turn readings are stale (latency compensation works only along the
-   beam). Sim bars: tank 1.25in end / 3.25in worn wheels (holonomic 1.0 / 2.5); tuner tests stay
-   on holonomic logs. Won in sim (2026-10-27): wheel-scale bias particles, sensor resetting, 30ms
-   updates, correction rate max(4, remaining/0.5s) capped at 12 in/s.
+1. Done: tank trajectories. No MPC; no Kalman filter on top of MCL.
+2. Done: MCL for the tank (above). Tuner tests stay on holonomic logs.
 3. Offline log-replay MCL tuner that prints a short digest; read the digest, not SL*.CSV files.
+   mclcal's calibration reads the estimate's drift as wheel error, so wheel-scale particles make a
+   2.5% wheel read ~3.2% and hide part of the delay: its tests record with them off. Log the
+   learned scale (Estimate::wheelScale) and calibrate from that instead.
 
 ## Notebook (notebook/build -> SapphireLib_Section_G.pptx, preview/G-*.png)
 - Rebuild: `node notebook/build/experiments.js`, then `python notebook/build/build_section.py`.

@@ -171,18 +171,13 @@ bool voltageAccelRange(const double p[3], const double q[3], double budgetVolts,
     return true;
 }
 
-TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& givenSections,
-                                    const chassis::HolonomicAxisModels& models,
-                                    const TrajectoryOptions& options) {
-    const char* const names[3] = {"Fwd", "Strafe", "Turn"};
-    const MotorFeedforward* const axisModels[3] = {&models.forward, &models.strafe, &models.turn};
-    for (int i = 0; i < 3; ++i) {
-        if (!axisModels[i]->valid()) {
-            return failure(std::string("the ") + names[i] +
-                           " model isn't measured (kV and kA must be above 0): run Auto-Tune");
-        }
-    }
+namespace {
 
+// generateTrajectory()'s planner, for either chassis: a tank's path is sampleTankPath()'s, and its
+// strafe axis is never used (models.strafe can be anything)
+TrajectoryResult plan(const std::vector<TrajectorySection>& givenSections,
+                      const chassis::HolonomicAxisModels& models, const TrajectoryOptions& options,
+                      bool tank) {
     // carrying on from another trajectory: its last point, with its heading, starts the chain,
     // and the robot leaves it at that trajectory's speed and in its direction of travel
     std::vector<TrajectorySection> joined;
@@ -203,7 +198,7 @@ TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& givenS
         options.from != nullptr ? joined : givenSections;
     ends.movingAtEnd = options.endSpeedInPerS > 0.0;
 
-    const SampledPath path = samplePath(sections, ends);
+    const SampledPath path = tank ? sampleTankPath(sections, ends) : samplePath(sections, ends);
     if (!path.ok) return failure(path.error);
     const std::vector<PathSample>& samples = path.samples;
     const std::size_t n = samples.size();
@@ -222,6 +217,13 @@ TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& givenS
         point.h[0] = -std::sin(phi) * dphi;
         point.h[1] = std::cos(phi) * dphi;
         point.h[2] = sample.headingAccelDegPerIn2;
+        if (tank) {
+            // facing along the path, or straight back along it: no strafe, exactly
+            point.g[0] = sample.reversed ? -1.0 : 1.0;
+            point.g[1] = 0.0;
+            point.h[0] = 0.0;
+            point.h[1] = 0.0;
+        }
         const chassis::AxisVolts friction =
             frictionVolts(models, AxisMotion{point.g[0], point.g[1], point.g[2]});
         point.friction[0] = friction.forward;
@@ -262,6 +264,12 @@ TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& givenS
                 const double top =
                     limit > 0.0 ? limit : axes.model[i]->maxVelocity(point.budgetVolts);
                 upper = std::min(upper, top / std::fabs(point.g[i]));
+            }
+            // centripetal acceleration: speed squared times curvature
+            const double lateral = constraints->maxLateralAccelInPerS2;
+            const double curvature = std::fabs(samples[k].curvatureRadPerIn);
+            if (lateral > 0.0 && curvature > kTiny) {
+                upper = std::min(upper, std::sqrt(lateral / curvature));
             }
         }
         if (accelRange(point, models, upper, lo, hi)) {
@@ -431,9 +439,49 @@ TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& givenS
     return result;
 }
 
+} // namespace
+
+TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& sections,
+                                    const chassis::HolonomicAxisModels& models,
+                                    const TrajectoryOptions& options) {
+    const char* const names[3] = {"Fwd", "Strafe", "Turn"};
+    const MotorFeedforward* const axisModels[3] = {&models.forward, &models.strafe, &models.turn};
+    for (int i = 0; i < 3; ++i) {
+        if (!axisModels[i]->valid()) {
+            return failure(std::string("the ") + names[i] +
+                           " model isn't measured (kV and kA must be above 0): run Auto-Tune");
+        }
+    }
+    return plan(sections, models, options, false);
+}
+
+TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& sections,
+                                    const chassis::TankAxisModels& models,
+                                    const TrajectoryOptions& options) {
+    const char* const names[2] = {"Fwd", "Turn"};
+    const MotorFeedforward* const axisModels[2] = {&models.forward, &models.turn};
+    for (int i = 0; i < 2; ++i) {
+        if (!axisModels[i]->valid()) {
+            return failure(std::string("the ") + names[i] +
+                           " model isn't measured (kV and kA must be above 0): run Auto-Tune");
+        }
+    }
+    return plan(
+        sections,
+        chassis::HolonomicAxisModels{.forward = models.forward, .strafe = {}, .turn = models.turn},
+        options, true);
+}
+
 TrajectoryResult generateTrajectory(const std::vector<TrajectoryWaypoint>& waypoints,
                                     const TrajectoryConstraints& constraints,
                                     const chassis::HolonomicAxisModels& models) {
+    return generateTrajectory(
+        {TrajectorySection{.waypoints = waypoints, .constraints = constraints}}, models);
+}
+
+TrajectoryResult generateTrajectory(const std::vector<TrajectoryWaypoint>& waypoints,
+                                    const TrajectoryConstraints& constraints,
+                                    const chassis::TankAxisModels& models) {
     return generateTrajectory(
         {TrajectorySection{.waypoints = waypoints, .constraints = constraints}}, models);
 }

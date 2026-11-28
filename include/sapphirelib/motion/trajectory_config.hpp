@@ -5,6 +5,8 @@
 #include <optional>
 #include <vector>
 
+#include "sapphirelib/motion/boomerang_math.hpp"
+
 namespace sapphirelib::motion {
 
 class Trajectory;
@@ -63,6 +65,13 @@ struct TrajectoryConstraints {
     AxisLimits strafe;
     /** rotation limits, in degrees */
     AxisLimits turn;
+
+    /**
+     * the most sideways (centripetal) acceleration on a curve, in inches per second squared:
+     * speed squared times the path's curvature. Keeps a tank's wheels from sliding out on a tight
+     * curve at speed. 0 (the default) for no cap
+     */
+    double maxLateralAccelInPerS2 = 0.0;
 };
 
 /**
@@ -95,6 +104,16 @@ struct TrajectorySection {
      * unless TrajectoryOptions::endSpeedInPerS says otherwise
      */
     bool stopAtEnd = false;
+
+    /**
+     * which end leads on a tank (the TankAxisModels generateTrajectory()): forward drives this
+     * section front first, reverse backs through it. A tank changes ends only where it's at rest
+     * (the start, and after a stopAtEnd section), so every section of a run from one stop to the
+     * next leads with the same end. automatic (the default) goes along with the rest of its run,
+     * and if no section of the run says, the run leads with the end that faces its first point
+     * from where it starts. Ignored on a holonomic drive, which faces where the headings say
+     */
+    DriveDirection direction = DriveDirection::automatic;
 };
 
 /**

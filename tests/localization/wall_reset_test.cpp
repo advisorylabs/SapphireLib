@@ -113,7 +113,23 @@ void testBadInputsAreSkipped() {
 
 } // namespace
 
+void testHeadingBlur() {
+    // tools/sim/test/mcl.test.js checks the same
+    using sapphirelib::localization::headingBlurIn;
+    const FieldMap map = FieldMap::centered();
+    const DistanceSensorMount m{.forwardIn = 0.0, .rightIn = 0.0, .facingDeg = 0.0};
+    const double deg = 3.14159265358979323846 / 180.0;
+    expectNear(headingBlurIn(map, 0, 0, 0, m, 70, 1, 0, 10), 0.0, "blur square on");
+    expectNear(headingBlurIn(map, 0, 0, 45, m, 99, 1, 0, 10), 99 * deg, "blur at 45 degrees");
+    // turning: 120 deg/s times 10ms is 1.2 degrees, with the heading's 0.5
+    expectNear(headingBlurIn(map, 0, 0, 30, m, 80, 0.5, 120, 10),
+               80 * std::tan(30 * deg) * std::hypot(0.5, 1.2) * deg, "blur turning");
+    // 80 degrees off square onto the far wall: tan capped at 3
+    expectNear(headingBlurIn(map, 0, 60, 80, m, 57.6, 1, 0, 0), 57.6 * 3 * deg, "blur steep");
+}
+
 int main() {
+    testHeadingBlur();
     testBackSensorSetsY();
     testAgreeingReadingMovesNothing();
     testSideSensorSetsX();

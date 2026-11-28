@@ -102,9 +102,9 @@ void pathExample() {
 // (held up until the motion timed out) ends the routine there, so the claw
 // never opens short of where it should. Needs about 30in clear ahead.
 //
-// Holonomic only for now: on the tank, followTrajectory() says so on the
-// terminal and the routine ends at once, until the tank's trajectory follower
-// (RAMSETE) lands.
+// On the tank it faces along the path, and backs up the second section: its
+// point is behind the robot where it stops. Untested on the robot: run
+// Auto-Tune (Fwd, Turn) first, since the plan comes from the axis models.
 const std::vector<TrajectorySection> kTrajectoryExample{
     {.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 12}, {.xIn = 0, .yIn = 24}},
      .stopAtEnd = true},

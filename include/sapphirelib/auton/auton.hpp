@@ -73,8 +73,8 @@ void use(chassis::HolonomicDrivetrain& drivetrain, odom::Odometry& odometry,
          localization::MonteCarloLocalizer* localizer = nullptr, Settings settings = {});
 
 /**
- * @brief Run every auton function on this tank drivetrain and odometry. strafe() and
- * followTrajectory() need a holonomic drivetrain, and do nothing here
+ * @brief Run every auton function on this tank drivetrain and odometry. strafe() needs a
+ * holonomic drivetrain, and does nothing here
  */
 void use(chassis::TankDrivetrain& drivetrain, odom::Odometry& odometry,
          localization::MonteCarloLocalizer* localizer = nullptr, Settings settings = {});
@@ -287,8 +287,11 @@ struct PathOptions {
 motion::MotionResult followPath(std::vector<motion::Waypoint> points, PathOptions options = {});
 
 /**
- * @brief Drive a planned trajectory: sections from the simulator's Paths tab. Holonomic only
+ * @brief Drive a planned trajectory: sections from the simulator's Paths tab
  *
+ * On a tank the path is one it faces along, each waypoint's heading the way it passes through,
+ * and it backs up where a section says (TrajectorySection::direction) or where, after a stop,
+ * the next point is behind it (see the TankAxisModels motion::generateTrajectory()).
  * Plans it from the drivetrain's axis models (Auto-Tune or TUNE.CFG) the first time, and keeps
  * the plan, so pass the same list each time (a const at file scope, as Copy C++ writes it).
  * planTrajectory() plans it ahead of time. waitUntilWaypoint() times things to its points

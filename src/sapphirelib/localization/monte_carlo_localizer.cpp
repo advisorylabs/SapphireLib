@@ -233,6 +233,15 @@ void MonteCarloLocalizer::update() {
         const SensorRay ray = sensorRay(0.0, 0.0, beamHeadingDeg, filter_.sensors()[s]);
         const double closingSpeed = velocityX * ray.dirX + velocityY * ray.dirY;
         reading = compensateLatency(reading, closingSpeed, latencyS);
+        // how far a heading error (the IMU's, or the turn's timing) moves the reading, as extra
+        // noise: a lot off a wall at a slant, nothing square on (headingBlurIn())
+        if (reading.valid) {
+            const double blurIn =
+                headingBlurIn(filter_.map(), snapshot.pose.xIn, snapshot.pose.yIn, beamHeadingDeg,
+                              filter_.sensors()[s], reading.distanceIn, config_.headingSigmaDeg,
+                              turnRateDegPerS, config_.turnJitterMs);
+            reading.extraSigmaIn = std::hypot(reading.extraSigmaIn, blurIn);
+        }
         // a beam landing on a stretch of wall that doesn't read where the wall is (a Toggle, see
         // FieldMap::addBlindStretch()), from where odometry has the robot, is left out: it reads a
         // believable wall a few inches from where the wall is
@@ -282,10 +291,13 @@ void MonteCarloLocalizer::update() {
     }
     const double correctionXIn = measuresX ? estimate.xIn - raw.xIn : correctionXIn_.load();
     const double correctionYIn = measuresY ? estimate.yIn - raw.yIn : correctionYIn_.load();
+    // eased in faster the further it is from what odometry has applied so far
+    const double rateInPerS =
+        correctionRateInPerS(config_, std::hypot(correctionXIn - (snapshot.pose.xIn - raw.xIn),
+                                                 correctionYIn - (snapshot.pose.yIn - raw.yIn)));
     // refused if a setPose() landed since the snapshot; the next update starts over
-    if (blockedBy == 0 &&
-        !odometry_.setPositionCorrection(correctionXIn, correctionYIn,
-                                         config_.maxCorrectionRateInPerS, snapshot.resetCount)) {
+    if (blockedBy == 0 && !odometry_.setPositionCorrection(correctionXIn, correctionYIn, rateInPerS,
+                                                           snapshot.resetCount)) {
         blockedBy |= LocalizationStatus::kRefused;
     }
     const bool correcting = blockedBy == 0;

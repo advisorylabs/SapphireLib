@@ -49,6 +49,23 @@ TrackingErrors trackingErrors(const TrajectorySample& reference, const odom::Pos
                               const odom::Velocity& velocity);
 
 /**
+ * @brief A sample with its motion taken out: where a plan ends, at rest
+ */
+TrajectorySample atRest(TrajectorySample sample);
+
+/**
+ * @brief Whether a trajectory ends moving, so another has to carry on from it
+ * (TrajectoryOptions::endSpeedInPerS). Not for an empty one
+ */
+bool endsMoving(const Trajectory& trajectory);
+
+/**
+ * @brief Whether next starts where previous ends, at its heading and speed: planned with
+ * TrajectoryOptions::from, they match. Neither may be empty
+ */
+bool continuesFrom(const Trajectory& next, const Trajectory& previous);
+
+/**
  * @brief One tick of a trajectory's clock
  */
 struct ClockStep {
@@ -117,6 +134,13 @@ struct TrackingTick {
     std::size_t piece = 0;
     /** what became of the chain this tick */
     ChainEvent chain = ChainEvent::none;
+    /**
+     * a tank's feedback law's forward speed, in inches per second (TankTrajectoryFollower: the
+     * planned speed plus its correction). 0 on a holonomic drive, and once holding
+     */
+    double commandInPerS = 0.0;
+    /** a tank's feedback law's turn rate, in degrees per second. 0 on a holonomic drive */
+    double commandDegPerS = 0.0;
 };
 
 /**

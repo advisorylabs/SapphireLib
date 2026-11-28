@@ -14,6 +14,8 @@
  *   TrajectoryFollower,
  *   followTrajectory()             src/sapphirelib/motion/holonomic_tracking.cpp and the
  *                                  drivetrain (the planner and tracking math: trajectory.js)
+ *   TankTrajectoryFollower         src/sapphirelib/motion/tank_tracking.cpp (its laws:
+ *                                  trajectory.js)
  *
  * The PID controller and Auto-Tune's gain design come from the analyzer's
  * ports (tools/analyzer/js/model.js), so a gain set means the same thing here
@@ -237,22 +239,46 @@
 
   // --- localization::MonteCarloLocalizer -------------------------------------------
 
-  /** LocalizerConfig defaults; `filter` merges like filterConfig(). */
+  /**
+   * LocalizerConfig defaults; `filter` merges like filterConfig(), on top of the localizer's own
+   * filter defaults (wheel-scale particles and sensor resetting, which a bare ParticleFilter leaves
+   * off).
+   */
   function localizerConfig(overrides = {}) {
     const config = Object.assign({
       startSpreadIn: 2.0,
       sensorLatencyMs: 30.0,
       minConfidence: 20,
       maxTurnRateDegPerS: 200.0,
+      headingSigmaDeg: 0.5,
+      turnJitterMs: 10.0,
       correctOdometry: true,
       waitForSetPose: true,
       maxCorrectionSpreadIn: 3.0,
       minAgreeingSensors: 2,
       agreementSigmas: 3.0,
-      maxCorrectionRateInPerS: 4.0,
+      maxCorrectionRateInPerS: 18.0,
+      minCorrectionRateInPerS: 4.0,
+      correctionTimeS: 0.25,
     }, overrides);
-    config.filter = L.filterConfig(overrides.filter || {});
+    const filter = overrides.filter || {};
+    config.filter = L.filterConfig(Object.assign({}, filter, {
+      wheelScale: Object.assign({ spread: 0.02, jitterPerIn: 0.001 }, filter.wheelScale),
+      recovery: Object.assign({ fromSensors: true }, filter.recovery),
+    }));
     return config;
+  }
+
+  /**
+   * localizer_config.cpp's correctionRateInPerS(): how fast odometry eases toward a correction, for
+   * the gap left between it and the correction odometry has applied: maxCorrectionRateInPerS, or
+   * with correctionTimeS, the gap over that time held between minCorrectionRateInPerS and
+   * maxCorrectionRateInPerS. Small corrections ease in gently, big ones fast.
+   */
+  function correctionRateInPerS(config, remainingIn) {
+    if (!(config.correctionTimeS > 0)) return config.maxCorrectionRateInPerS;
+    const floor = Math.min(config.minCorrectionRateInPerS, config.maxCorrectionRateInPerS);
+    return Math.min(Math.max(remainingIn / config.correctionTimeS, floor), config.maxCorrectionRateInPerS);
   }
 
   /** LocalizationStatus's blockedBy flags: why an update didn't correct odometry. */
@@ -354,6 +380,13 @@
         const ray = L.sensorRay(0.0, 0.0, beamHeadingDeg, this.filter.sensors[s]);
         const closingSpeed = velocityX * ray.dirX + velocityY * ray.dirY;
         r = L.compensateLatency(r, closingSpeed, latencyS);
+        // monte_carlo_localizer.cpp: how far a heading error (the IMU's, or the turn's timing)
+        // moves the reading, as extra noise
+        if (r.valid) {
+          const blurIn = L.headingBlurIn(this.filter.map, w.snapshot.pose.xIn, w.snapshot.pose.yIn, beamHeadingDeg,
+            this.filter.sensors[s], r.distanceIn, config.headingSigmaDeg, turnRateDegPerS, config.turnJitterMs);
+          if (blurIn > 0) r = Object.assign({}, r, { extraSigmaIn: Math.hypot(r.extraSigmaIn, blurIn) });
+        }
         // monte_carlo_localizer.cpp: a beam landing on a blind stretch (a Toggle), from where
         // odometry has the robot, is left out
         const map = this.filter.map;
@@ -406,8 +439,12 @@
       }
       const correctionXIn = measuresX ? w.estimate.xIn - w.raw.xIn : this.status.correctionXIn;
       const correctionYIn = measuresY ? w.estimate.yIn - w.raw.yIn : this.status.correctionYIn;
+      // the gap left: the target, less the correction odometry has applied so far
+      const p = w.snapshot.pose;
+      const rate = correctionRateInPerS(config, Math.hypot(correctionXIn - (p.xIn - w.raw.xIn),
+        correctionYIn - (p.yIn - w.raw.yIn)));
       if (blockedBy === 0 && !this.odometry.setPositionCorrection(correctionXIn, correctionYIn,
-        config.maxCorrectionRateInPerS, w.snapshot.resetCount)) {
+        rate, w.snapshot.resetCount)) {
         blockedBy |= BLOCKED.refused;
       }
       const correcting = blockedBy === 0;
@@ -729,6 +766,122 @@
         timeS: referenceTimeS, paused: clock.paused, piece: this.piece };
       return { referenceTimeS, reference, feedforward, volts, errors, paused: clock.paused, holding, section,
         piece: this.piece, chain };
+    }
+
+    result() {
+      return { reason: this.reason, finalError: this.finalErrorIn, elapsedMs: this.tracker.elapsedMs };
+    }
+  }
+
+  // --- motion::TankTrajectoryFollower (tank_tracking.cpp) -----------------------------
+
+  class TankTrajectoryFollower {
+    /** forwardHold, turnHold: the PIDs that hold the last point (the drive and turn PIDs). */
+    constructor(forwardHold, turnHold) {
+      this.holds = { forward: forwardHold, turn: turnHold };
+    }
+
+    /** models: { forward, turn }; tracking: T.tankTrackingConfig()'s shape. */
+    begin(trajectory, models, config, tracking, nowMs) {
+      this.trajectory = trajectory;
+      this.models = { forward: models.forward, strafe: { kS: 0, kV: 0, kA: 0 }, turn: models.turn };
+      this.config = T.followConfig(config);
+      this.tracking = T.tankTrackingConfig(tracking);
+      const durationMs = Math.ceil(trajectory.durationS() * 1000.0);
+      this.tracker = new ExitTracker(this.config.settleTimeMs, durationMs + this.config.overtimeMs, nowMs);
+      this.reason = 'running';
+      this.referenceTimeS = 0.0;
+      this.lastAlongTrackIn = 0.0;
+      this.lastMs = nowMs;
+      this.started = false;
+      this.wasHolding = false;
+      this.finalErrorIn = 0.0;
+      this.progress = { running: true, section: 0, distanceIn: 0, timeS: 0, paused: false, piece: 0 };
+      this.piece = 0;
+      this.pieceStartS = 0.0;
+      this.pieceFirstSection = 0;
+      this.pieceStartIn = 0.0;
+      this.chainEnded = false;
+      this.holds.forward.reset();
+      this.holds.turn.reset();
+    }
+
+    update(pose, velocity, nowMs) {
+      const dtS = this.started ? (nowMs - this.lastMs) / 1000.0 : 0.0;
+      this.lastMs = nowMs;
+      const clock = this.started
+        ? T.advanceTrajectoryClock(this.referenceTimeS, dtS, this.lastAlongTrackIn, this.config.maxLagIn)
+        : { tS: 0.0, paused: false };
+      this.started = true;
+      this.referenceTimeS = clock.tS;
+
+      let chain = 'none';
+      while (!this.chainEnded && this.referenceTimeS >= this.trajectory.durationS() && T.endsMoving(this.trajectory)) {
+        const next = this.config.next ? this.config.next(this.trajectory) : null;
+        if (!next || next.empty() || !T.continuesFrom(next, this.trajectory)) {
+          chain = !next || next.empty() ? 'noNext' : 'mismatched';
+          this.chainEnded = true;
+          break;
+        }
+        this.referenceTimeS -= this.trajectory.durationS();
+        this.pieceStartS += this.trajectory.durationS();
+        this.pieceFirstSection += this.trajectory.sectionCount();
+        this.pieceStartIn += this.trajectory.lengthIn();
+        this.tracker.extendTimeout(Math.ceil(next.durationS() * 1000.0));
+        this.trajectory = next;
+        ++this.piece;
+        chain = 'continued';
+      }
+
+      const trajectory = this.trajectory;
+      const holding = this.referenceTimeS >= trajectory.durationS();
+      if (holding && !this.wasHolding) {
+        this.holds.forward.reset();
+        this.holds.turn.reset();
+      }
+      this.wasHolding = holding;
+
+      const reference = holding ? T.atRest(trajectory.sample(this.referenceTimeS))
+        : trajectory.sample(this.referenceTimeS);
+      const errors = T.trackingErrors(reference, pose, velocity);
+      const pidDtS = dtS > 0.0 ? dtS : 0.0;
+      let feedforward = { forward: 0, strafe: 0, turn: 0 };
+      let volts;
+      let command = { forwardInPerS: 0, turnDegPerS: 0 };
+      if (holding) {
+        volts = {
+          forward: this.holds.forward.updateWithRate(errors.forwardIn, 0.0, errors.forwardRateInPerS, pidDtS),
+          strafe: 0.0,
+          turn: this.holds.turn.updateWithRate(errors.headingDeg, 0.0, errors.headingRateDegPerS, pidDtS),
+        };
+      } else {
+        feedforward = T.trajectoryFeedforward(this.models, reference);
+        command = T.unicycleCommand(reference, errors, this.tracking);
+        const h = pose.headingDeg * kDegToRad;
+        const measuredInPerS = velocity.xInPerS * Math.sin(h) + velocity.yInPerS * Math.cos(h);
+        const t = this.tracking;
+        volts = {
+          forward: feedforward.forward + this.models.forward.kV * (command.forwardInPerS - reference.forwardInPerS) +
+            t.forwardVelocityKP * (command.forwardInPerS - measuredInPerS),
+          strafe: 0.0,
+          turn: feedforward.turn + this.models.turn.kV * (command.turnDegPerS - reference.omegaDegPerS) +
+            t.turnVelocityKP * (command.turnDegPerS - velocity.headingDegPerS),
+        };
+      }
+      const section = this.pieceFirstSection + trajectory.sectionAt(reference.sIn);
+      this.lastAlongTrackIn = errors.alongTrackIn;
+      const referenceTimeS = this.pieceStartS + this.referenceTimeS;
+
+      const last = trajectory.samples[trajectory.samples.length - 1];
+      this.finalErrorIn = Math.hypot(last.xIn - pose.xIn, last.yIn - pose.yIn);
+      const headingErrorDeg = Math.abs(L.wrapDegrees180(last.headingDeg - pose.headingDeg));
+      const within = holding && Math.abs(errors.forwardIn) <= this.config.positionErrorThresholdIn &&
+        headingErrorDeg <= this.config.headingErrorThresholdDeg;
+      this.reason = this.tracker.update(within, nowMs);
+      this.progress = { running: this.reason === 'running', section, distanceIn: this.pieceStartIn + reference.sIn,
+        timeS: referenceTimeS, paused: clock.paused, piece: this.piece };
+      return { referenceTimeS, reference, feedforward, volts, errors, paused: clock.paused, holding, section,
+        piece: this.piece, chain, commandInPerS: command.forwardInPerS, commandDegPerS: command.turnDegPerS };
     }
 
     result() {
@@ -1287,8 +1440,8 @@
    * left = forward + turn and right = forward - turn scaled together under the cap, is the
    * holonomic one's with no strafe, so driveDistance(), turnToHeading() and approach() are the same
    * code; the point motions steer the robot to face where it goes, and followPath() and
-   * moveToPose() are the tank's pure pursuit and boomerang. followTrajectory() is holonomic only,
-   * until the tank's follower (RAMSETE) lands.
+   * moveToPose() are the tank's pure pursuit and boomerang. followTrajectory() drives a
+   * generateTankTrajectory() plan with TankTrajectoryFollower (RAMSETE or the LTV unicycle law).
    */
   class TankDrivetrain extends Drivetrain {
     constructor(world, imu, odometry, gains, clock) {
@@ -1472,10 +1625,62 @@
       this.world.command(forward, 0.0, turn);
     }
 
-    /** Holonomic only, as auton.cpp's holonomicOnly(): says so and does nothing. */
-    *followTrajectory() {
-      if (this.log) this.log('auton', 'followTrajectory: needs a holonomic drivetrain');
-      return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+    /** setTrajectoryTracking(): the feedback law and its gains (T.tankTrackingConfig()'s shape). */
+    setTrajectoryTracking(tracking) {
+      this.trajectoryTracking = T.tankTrackingConfig(tracking);
+    }
+
+    /**
+     * followTrajectory(trajectory, config): TankDrivetrain::followTrajectory(), a trajectory from
+     * trajectory.js's generateTankTrajectory(), on the feedback law setTrajectoryTracking() set.
+     */
+    *followTrajectory(trajectory, config = {}) {
+      if (!trajectory || trajectory.empty()) return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+      const models = this.axisModels;
+      const valid = (m) => m && m.kV > 0 && m.kA > 0;
+      if (!models || !valid(models.forward) || !valid(models.turn)) {
+        return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+      }
+      const follower = new TankTrajectoryFollower(this.drivePID, this.turnPID);
+      follower.begin(trajectory, models, config, this.trajectoryTracking || T.tankTrackingConfig(), this.clock());
+      this.progress = follower.progress;
+      this.progressMotion++;
+      if (this.trajectoryObserver) this.trajectoryObserver.onTrajectoryStart(trajectory, follower.config);
+      this.target = { kind: 'trajectory', trajectory, reference: null };
+      let handedOff = false;
+      for (;;) {
+        const snapshot = this.odometry.snapshot();
+        const tick = follower.update(snapshot.pose, snapshot.rawVelocity, this.clock());
+        this.arcadeVolts(tick.volts.forward, tick.volts.turn);
+        this.progress = follower.progress;
+        if (tick.chain === 'continued') {
+          this.target.trajectory = follower.trajectory;
+          const o = this.trajectoryObserver;
+          if (o && o.onTrajectoryContinue) {
+            o.onTrajectoryContinue(follower.trajectory, follower.pieceStartS, follower.pieceFirstSection, tick.piece);
+          }
+        } else if (tick.chain !== 'none') {
+          const o = this.trajectoryObserver;
+          if (o && o.onTrajectoryNoContinue) o.onTrajectoryNoContinue(tick.chain, tick.piece);
+        }
+        this.target.reference = tick.reference;
+        if (this.trajectoryObserver) this.trajectoryObserver.onTrackingTick(tick);
+        if (follower.reason !== 'running') break;
+        if (config.until && config.until()) {
+          handedOff = true;
+          break;
+        }
+        yield;
+      }
+      if (!handedOff) this.stop();
+      this.target = null;
+      const result = follower.result();
+      if (handedOff) {
+        result.reason = 'settled';
+        this.progress = Object.assign({}, this.progress, { running: false });
+      }
+      if (this.trajectoryObserver && this.trajectoryObserver.onTrajectoryEnd) this.trajectoryObserver.onTrajectoryEnd(result);
+      return result;
     }
   }
 
@@ -1522,6 +1727,8 @@
         : new Drivetrain(world, this.imu, this.odometry, gains, clock);
       if (this.drivetrain.isTank) this.drivetrain.log = (source, text) => this.log(source, text);
       this.localizerPeriodMs = 50;
+      // when the localizer last updated (tick()); the simulation's reset() updates it at the start
+      this.lastLocalizerMs = world.timeMs;
       // the robot's other tasks, each called with the time every tick after odometry and the
       // localizer: the lift's and autoClaw's (macros.js) once a routine makes them
       this.tasks = [];
@@ -1531,10 +1738,18 @@
       this.events = [];
     }
 
-    /** One 10ms tick of every task, after the world has advanced. */
+    /**
+     * One 10ms tick of every task, after the world has advanced. The localizer's task updates and
+     * then sleeps localizerPeriodMs (startTask()), so here it updates on the first tick that much
+     * after its last: 33ms comes out every 40ms. (It used to need the time to be a multiple of the
+     * period, which made 33ms every 330ms.)
+     */
     tick() {
       this.odometry.update();
-      if (this.world.timeMs % this.localizerPeriodMs === 0) this.localizer.update();
+      if (this.world.timeMs - this.lastLocalizerMs >= this.localizerPeriodMs) {
+        this.localizer.update();
+        this.lastLocalizerMs = this.world.timeMs;
+      }
       for (const task of this.tasks) task(this.world.timeMs);
     }
 
@@ -1550,6 +1765,7 @@
     Odometry,
     localizerConfig,
     BLOCKED,
+    correctionRateInPerS,
     MonteCarloLocalizer,
     ExitTracker,
     toLocalFrame,
@@ -1560,6 +1776,7 @@
     RESPONSE_SPECS,
     autoTuneGains,
     TrajectoryFollower,
+    TankTrajectoryFollower,
     motorVolts,
     approachSpeedInPerS,
     approachConfig,

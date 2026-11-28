@@ -22,7 +22,7 @@
   const F = SIM.field;
   const M = root.SA.model;
   const TF = root.SA.tunefile;
-  const { ROUTINES, TOUR_CHAIN } = SIM.routines;
+  const { ROUTINES, TANK_TOUR } = SIM.routines;
 
   const kTickMs = S.kTickMs;
   const kMaxTicksPerFrame = 400;
@@ -195,7 +195,7 @@
     $('routine-select').value = routine.id;
     $('routine-desc').textContent = routine.description;
     sim.runRoutine(routine);
-    // a routine may run on the other chassis (the trajectory routines, holonomic only for now)
+    // a routine may run on the other chassis (the holonomic drive's trajectory routines)
     setSegment($('drive-seg'), sim.world.isTank() ? 'tank' : 'holonomic');
     $('routine-result').hidden = true;
     if (!playing) setPlaying(true);
@@ -482,7 +482,7 @@
 
   function defaultMcl() {
     const config = R.localizerConfig({});
-    config.periodMs = 50;
+    config.periodMs = TF.DEFAULT_PERIOD_MS;
     return config;
   }
 
@@ -634,7 +634,8 @@
       slt: root.SA.slt,
       options,
       renderer,
-      defaultChain: TOUR_CHAIN,
+      // the robot's a tank: a chain it drives facing along (TOUR_CHAIN would loop at its end)
+      defaultChain: TANK_TOUR,
       tuneModels: () => SIM.tuneview.profileModels(),
       runPath: (routine) => {
         sim.runRoutine(routine);

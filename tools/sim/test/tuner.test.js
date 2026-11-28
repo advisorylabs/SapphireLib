@@ -30,9 +30,18 @@ const KNOWN = { sensorNoiseScale: 2, sensorDropoutPct: 8, sensorOutlierPct: 5, s
 // stay on the drive their numbers hold for until it lands.
 const HOLONOMIC = (world) => Object.assign({ drive: 'holonomic' }, world);
 
+// Calibration reads the estimate's drift from raw odometry as the tracking wheels' error, and the
+// delay from readings that run long or short as the robot closes on a wall. A localizer with
+// wheel-scale particles (on by default since the MCL tank work) learns part of both itself, so its
+// logs read a 2.5% wheel as about 3.2% and leave a shorter delay showing. These tests check the
+// calibration's math on logs from the localizer it assumes, wheel scales off: plan item 3 (the
+// log-replay tuner) is to read the learned scale instead
+const PLAIN_MCL = { 'filter.wheelScale.spread': 0, 'filter.wheelScale.jitterPerIn': 0 };
+const plainConfig = () => Object.assign(T.defaultConfig(), PLAIN_MCL);
+
 function logsIn(world, { seeds = [11, 12, 13], extra = {} } = {}) {
   return ['tour', 'laps', 'sprints'].map((routine, i) =>
-    T.recordedLog(Object.assign({ id: routine, routine, world: HOLONOMIC(world) }, extra), T.defaultConfig(),
+    T.recordedLog(Object.assign({ id: routine, routine, world: HOLONOMIC(world) }, extra), plainConfig(),
       seeds[i], 900001 + i));
 }
 
@@ -136,7 +145,14 @@ test('the sensor delay is matched by simulating, not taken from the leftover', (
 });
 
 test('the search climbs out of a bad start, and it holds on seeds it never saw', () => {
-  const bad = Object.assign(T.defaultConfig(), {
+  // the search, not the localizer: on the localizer it was built on (before the MCL tank work),
+  // where doubting odometry too little is bad. Wheel-scale particles, sensor resetting and the
+  // heading blur each make it matter much less
+  const legacy = Object.assign(T.defaultConfig(), PLAIN_MCL, {
+    'filter.recovery.fromSensors': 0, headingSigmaDeg: 0, turnJitterMs: 0, correctionTimeS: 0,
+    maxCorrectionRateInPerS: 4, periodMs: 50,
+  });
+  const bad = Object.assign(legacy, {
     'filter.motionNoise.perInch': 0.01, 'filter.beam.outlierProbability': 0.015, 'filter.beam.minSigmaIn': 0.25,
   });
   const cases = T.standardCases().filter((c) => c.id === 'worn' || c.id === 'crowded')
@@ -165,7 +181,7 @@ test('settings that cost CPU have to pay for it', () => {
   const start = T.defaultConfig();
   assert.equal(T.cpuRatio(start, start), 1);
   assert.equal(T.cpuRatio(Object.assign({}, start, { 'filter.particleCount': 600 }), start), 2);
-  assert.equal(T.cpuRatio(Object.assign({}, start, { periodMs: 100 }), start), 0.5);
+  assert.equal(T.cpuRatio(Object.assign({}, start, { periodMs: 2 * start.periodMs }), start), 0.5);
 });
 
 test('paired comparisons cancel shared noise', () => {

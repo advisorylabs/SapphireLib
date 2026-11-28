@@ -1,5 +1,6 @@
 #include "sapphirelib/localization/localizer_config.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace sapphirelib::localization {
@@ -65,6 +66,21 @@ constexpr Field kFields[] = {
     {{"filter.recovery.maxFraction", 0, 1, false},
      [](const LocalizerConfig& c) { return c.filter.recovery.maxFraction; },
      [](LocalizerConfig& c, double v) { c.filter.recovery.maxFraction = v; }},
+    {{"filter.recovery.fromSensors", 0, 1, true},
+     [](const LocalizerConfig& c) { return c.filter.recovery.fromSensors ? 1.0 : 0.0; },
+     [](LocalizerConfig& c, double v) { c.filter.recovery.fromSensors = v != 0.0; }},
+    {{"filter.recovery.sensorMaxAngleDeg", 0, 60, false},
+     [](const LocalizerConfig& c) { return c.filter.recovery.sensorMaxAngleDeg; },
+     [](LocalizerConfig& c, double v) { c.filter.recovery.sensorMaxAngleDeg = v; }},
+    {{"filter.recovery.sensorMinSigmaIn", 0, 20, false},
+     [](const LocalizerConfig& c) { return c.filter.recovery.sensorMinSigmaIn; },
+     [](LocalizerConfig& c, double v) { c.filter.recovery.sensorMinSigmaIn = v; }},
+    {{"filter.wheelScale.spread", 0, 0.2, false},
+     [](const LocalizerConfig& c) { return c.filter.wheelScale.spread; },
+     [](LocalizerConfig& c, double v) { c.filter.wheelScale.spread = v; }},
+    {{"filter.wheelScale.jitterPerIn", 0, 0.05, false},
+     [](const LocalizerConfig& c) { return c.filter.wheelScale.jitterPerIn; },
+     [](LocalizerConfig& c, double v) { c.filter.wheelScale.jitterPerIn = v; }},
     {{"filter.seed", 0, 4294967295.0, true},
      [](const LocalizerConfig& c) { return static_cast<double>(c.filter.seed); },
      [](LocalizerConfig& c, double v) { c.filter.seed = static_cast<std::uint32_t>(v); }},
@@ -80,6 +96,12 @@ constexpr Field kFields[] = {
     {{"maxTurnRateDegPerS", 0, 5000, false},
      [](const LocalizerConfig& c) { return c.maxTurnRateDegPerS; },
      [](LocalizerConfig& c, double v) { c.maxTurnRateDegPerS = v; }},
+    {{"headingSigmaDeg", 0, 20, false},
+     [](const LocalizerConfig& c) { return c.headingSigmaDeg; },
+     [](LocalizerConfig& c, double v) { c.headingSigmaDeg = v; }},
+    {{"turnJitterMs", 0, 100, false},
+     [](const LocalizerConfig& c) { return c.turnJitterMs; },
+     [](LocalizerConfig& c, double v) { c.turnJitterMs = v; }},
     {{"correctOdometry", 0, 1, true},
      [](const LocalizerConfig& c) { return c.correctOdometry ? 1.0 : 0.0; },
      [](LocalizerConfig& c, double v) { c.correctOdometry = v != 0.0; }},
@@ -98,6 +120,12 @@ constexpr Field kFields[] = {
     {{"maxCorrectionRateInPerS", 0, 1000, false},
      [](const LocalizerConfig& c) { return c.maxCorrectionRateInPerS; },
      [](LocalizerConfig& c, double v) { c.maxCorrectionRateInPerS = v; }},
+    {{"minCorrectionRateInPerS", 0, 1000, false},
+     [](const LocalizerConfig& c) { return c.minCorrectionRateInPerS; },
+     [](LocalizerConfig& c, double v) { c.minCorrectionRateInPerS = v; }},
+    {{"correctionTimeS", 0, 10, false},
+     [](const LocalizerConfig& c) { return c.correctionTimeS; },
+     [](LocalizerConfig& c, double v) { c.correctionTimeS = v; }},
 };
 // clang-format on
 
@@ -122,6 +150,13 @@ const Field* findField(std::string_view key) {
 } // namespace
 
 std::span<const LocalizerSetting> localizerSettings() { return {kSettings.rows, kFieldCount}; }
+
+double correctionRateInPerS(const LocalizerConfig& config, double remainingIn) {
+    if (!(config.correctionTimeS > 0.0)) return config.maxCorrectionRateInPerS;
+    const double floor = std::min(config.minCorrectionRateInPerS, config.maxCorrectionRateInPerS);
+    return std::min(std::max(remainingIn / config.correctionTimeS, floor),
+                    config.maxCorrectionRateInPerS);
+}
 
 const LocalizerSetting* findLocalizerSetting(std::string_view key) {
     const Field* field = findField(key);

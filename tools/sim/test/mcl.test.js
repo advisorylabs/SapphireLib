@@ -9,6 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../js/mcl.js');
+const R = require('../js/robot.js');
 
 function near(actual, expected, tolerance, label) {
   assert.ok(Math.abs(actual - expected) <= tolerance,
@@ -228,6 +229,117 @@ test('ParticleFilter: converges on the truth from a wide start', () => {
   }
   const e = filter.estimate();
   assert.ok(Math.hypot(e.xIn - 6, e.yIn + 4) < 0.3);
+});
+
+// --- The MCL tank work (as particle_filter_test.cpp and wall_reset_test.cpp) ---------------------
+
+test('ParticleFilter: wheel-scale particles learn a wheel that reads 3% long (particle_filter_test.cpp)', () => {
+  // odometry reads 1in a step, the robot really goes 0.97in; front and back read every 10th step
+  const run = (wheelScale) => {
+    const map = L.FieldMap.centered();
+    const filter = new L.ParticleFilter(map, fourSensors(), { seed: 21, wheelScale });
+    filter.reset(0, -40, 0.5);
+    let y = -40;
+    for (let step = 0; step < 60; ++step) {
+      filter.predict(0, 1.0, 0);
+      y += 0.97;
+      const readings = exactReadings(map, fourSensors(), 0, y, 0);
+      if (step % 10 !== 9) {
+        readings[0].valid = false;
+        readings[2].valid = false;
+      }
+      filter.weigh(0, readings);
+      filter.resampleIfNeeded();
+    }
+    return { scale: filter.estimate().wheelScale, errorIn: Math.abs(filter.estimate().yIn - y) };
+  };
+  const plain = run({ spread: 0, jitterPerIn: 0 });
+  const learned = run({ spread: 0.03, jitterPerIn: 0.001 });
+  near(plain.scale, 1, 1e-12, 'a plain cloud keeps scale 1');
+  assert.ok(learned.scale < 0.995, `learned ${learned.scale}`);
+  assert.ok(learned.errorIn < 0.75 * plain.errorIn, `${learned.errorIn} vs ${plain.errorIn}`);
+});
+
+// settled at (0, -30), then bumped to (7, -35) without odometry seeing it
+function bumpedFilter(fromSensors) {
+  const map = L.FieldMap.centered();
+  const filter = new L.ParticleFilter(map, fourSensors(), { seed: 5, recovery: { fromSensors } });
+  filter.reset(0, -30, 0.5);
+  for (let i = 0; i < 10; ++i) {
+    filter.predict(0, 0, 0);
+    filter.weigh(0, exactReadings(map, fourSensors(), 0, -30, 0));
+    filter.resampleIfNeeded();
+  }
+  let foundAfter = null;
+  for (let i = 1; i <= 60; ++i) {
+    filter.predict(0, 0, 0);
+    filter.weigh(0, exactReadings(map, fourSensors(), 7, -35, 0));
+    filter.resampleIfNeeded();
+    const e = filter.estimate();
+    if (foundAfter === null && Math.hypot(e.xIn - 7, e.yIn + 35) < 1) foundAfter = i;
+  }
+  const e = filter.estimate();
+  return { foundAfter, endIn: Math.hypot(e.xIn - 7, e.yIn + 35) };
+}
+
+test('ParticleFilter: sensor resetting finds a bumped robot (particle_filter_test.cpp)', () => {
+  const reset = bumpedFilter(true);
+  const spread = bumpedFilter(false);
+  assert.ok(reset.foundAfter !== null && reset.foundAfter <= 6, `found after ${reset.foundAfter}`);
+  assert.ok(reset.endIn < 0.6, `ends ${reset.endIn}`);
+  assert.ok(spread.endIn > 1.0, `without it, ends ${spread.endIn}`);
+});
+
+test('ParticleFilter: sensor resetting leaves a reading off something unmapped alone (particle_filter_test.cpp)', () => {
+  const worst = (fromSensors) => {
+    const map = L.FieldMap.centered();
+    const filter = new L.ParticleFilter(map, fourSensors(), { seed: 9, recovery: { fromSensors } });
+    filter.reset(10, -20, 0.5);
+    for (let i = 0; i < 10; ++i) {
+      filter.predict(0, 0, 0);
+      filter.weigh(0, exactReadings(map, fourSensors(), 10, -20, 0));
+      filter.resampleIfNeeded();
+    }
+    let out = 0;
+    for (let i = 0; i < 40; ++i) {
+      filter.predict(0, 0, 0);
+      const readings = exactReadings(map, fourSensors(), 10, -20, 0);
+      readings[0] = L.reading(20, true);
+      readings[1] = L.reading(15, true);
+      filter.weigh(0, readings);
+      filter.resampleIfNeeded();
+      out = Math.max(out, Math.hypot(filter.estimate().xIn - 10, filter.estimate().yIn + 20));
+    }
+    return out;
+  };
+  assert.ok(worst(true) < 1.0, `worst ${worst(true)}`);
+  near(worst(true), worst(false), 1e-12, 'the same as spreading');
+});
+
+test('headingBlurIn: nothing square on, range * tan(slant) * sigma at a slant, capped steep (wall_reset_test.cpp)', () => {
+  const map = L.FieldMap.centered();
+  const m = L.mount(0, 0, 0);
+  const deg = Math.PI / 180;
+  near(L.headingBlurIn(map, 0, 0, 0, m, 70, 1, 0, 10), 0, 1e-12, 'square on');
+  near(L.headingBlurIn(map, 0, 0, 45, m, 99, 1, 0, 10), 99 * deg, 1e-9, '45 degrees');
+  // turning: 120 deg/s times 10ms is 1.2 degrees, with the heading's 0.5
+  near(L.headingBlurIn(map, 0, 0, 30, m, 80, 0.5, 120, 10), 80 * Math.tan(30 * deg) * Math.hypot(0.5, 1.2) * deg,
+    1e-9, 'turning');
+  // 80 degrees off square onto the far wall: tan capped at 3
+  near(L.headingBlurIn(map, 0, 60, 80, m, 57.6, 1, 0, 0), 57.6 * 3 * deg, 1e-9, 'steep');
+});
+
+test('correctionRateInPerS: the gap over correctionTimeS, between the floor and the cap (localizer_config_test.cpp)', () => {
+  const c = R.localizerConfig();
+  near(R.correctionRateInPerS(c, 0), 4, 1e-12, 'floor');
+  near(R.correctionRateInPerS(c, 2), 8, 1e-12, '2in over 0.25s');
+  near(R.correctionRateInPerS(c, 10), 18, 1e-12, 'cap');
+  near(R.correctionRateInPerS(Object.assign({}, c, { correctionTimeS: 0 }), 0.1), 18, 1e-12, 'fixed');
+  // the localizer's filter turns on what a bare one leaves off
+  assert.equal(c.filter.recovery.fromSensors, true);
+  near(c.filter.wheelScale.spread, 0.02, 1e-12, 'wheel scale spread');
+  assert.equal(L.filterConfig().recovery.fromSensors, false);
+  near(L.filterConfig().wheelScale.spread, 0, 1e-12, 'a bare filter: no wheel scale');
 });
 
 test('ParticleFilter: checkSensors flags a blocked sensor', () => {

@@ -467,15 +467,22 @@
    * { fwd, strafe, turn } (each log's #meta model.* lines, and any Auto-Tune
    * since). { models: { forward, strafe, turn }, files, missing: [] } with
    * the files they came from, or { models: null, files, missing } naming the
-   * axes no log had, since a plan needs all three.
+   * axes no log had, since a holonomic plan needs all three. A tank's
+   * (`tank`) needs only forward and turn, and has no strafe model.
    */
-  function loggedPlanModels(logged) {
-    const missing = kLoggedAxes.filter(([key]) => !logged[key]).map(([key]) => key);
-    const files = [...new Set(kLoggedAxes.filter(([key]) => logged[key]).map(([key]) => logged[key].file))];
+  function loggedPlanModels(logged, tank = false) {
+    const axes = tank ? kLoggedAxes.filter(([key]) => key !== 'strafe') : kLoggedAxes;
+    const missing = axes.filter(([key]) => !logged[key]).map(([key]) => key);
+    const files = [...new Set(axes.filter(([key]) => logged[key]).map(([key]) => logged[key].file))];
     if (missing.length) return { models: null, files, missing };
     const models = {};
-    for (const [key, axis] of kLoggedAxes) models[axis] = { kS: logged[key].kS, kV: logged[key].kV, kA: logged[key].kA };
+    for (const [key, axis] of axes) models[axis] = { kS: logged[key].kS, kV: logged[key].kV, kA: logged[key].kA };
     return { models, files, missing };
+  }
+
+  /** The planner for a chassis: the tank's (generateTankTrajectory()) or the holonomic one's. */
+  function planFor(tank, sections, models) {
+    return tank ? T.generateTankTrajectory(sections, models) : T.generateTrajectory(sections, models);
   }
 
   // --- Against the field ------------------------------------------------------------------------
@@ -596,6 +603,9 @@
 
     const loggedModels = () => (state.logged && state.logged.models ? state.logged : null);
 
+    // whether the Robot tab's chassis is a tank (world.js's settings.drive): the plan is its
+    const isTank = () => ctx.options.world.drive !== 'holonomic';
+
     function models() {
       if (state.modelsSource === 'tune') {
         const m = ctx.tuneModels();
@@ -625,11 +635,11 @@
 
     function useLogs(logs, { select = false } = {}) {
       if (!logs.length) return;
-      const found = loggedPlanModels(ctx.slt.axisModels(logs));
+      const found = loggedPlanModels(ctx.slt.axisModels(logs), isTank());
       if (!found.models) {
         const names = logs.map((log) => log.meta.file || log.fileName).join(', ');
         logStatus(found.files.length
-          ? `No ${found.missing.join(' or ')} model in ${names}: a plan needs all three.`
+          ? `No ${found.missing.join(' or ')} model in ${names}: a plan needs ${isTank() ? 'Fwd and Turn' : 'all three'}.`
           : `No axis models in ${names}: logs from before the robot logged them (model.* lines), or none measured.`, true);
         return;
       }
@@ -665,10 +675,13 @@
     }
 
     function replan() {
+      // the Robot tab's chassis changed: the plan is the other one's
+      if (state.planTank !== isTank()) state.planDirty = true;
       if (!state.planDirty) return state.plan;
       state.planDirty = false;
+      state.planTank = isTank();
       const d = doc();
-      state.plan = d.waypoints.length >= 2 ? T.generateTrajectory(toSections(d), models())
+      state.plan = d.waypoints.length >= 2 ? planFor(isTank(), toSections(d), models())
         : { ok: false, error: 'click the field to add points (at least 2)', trajectory: new T.Trajectory() };
       const w = ctx.options.world;
       state.fieldCheck = fieldCheckText(d, state.plan, w.robotWidthIn, w.robotLengthIn, field());
@@ -1082,16 +1095,16 @@
       const first = d.waypoints[0];
       const planned = models();
       const sections = toSections(d);
+      const tank = isTank();
       ctx.runPath({
         name: `Path: ${d.name}`,
         start: { xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg },
-        // the planner and follower are holonomic only until the tank's (RAMSETE) land
-        world: { drive: 'holonomic' },
+        world: { drive: tank ? 'tank' : 'holonomic' },
         *run(robot) {
           robot.odometry.setPose(this.start);
           // planned and followed with the same models, as the robot plans with its TUNE.CFG's
           robot.drivetrain.setAxisModels(planned);
-          const result = T.generateTrajectory(sections, planned);
+          const result = planFor(tank, sections, planned);
           if (!result.ok) return;
           yield* robot.drivetrain.followTrajectory(result.trajectory);
         },
@@ -1236,6 +1249,7 @@
     parseCpp,
     parseCppAll,
     loggedPlanModels,
+    planFor,
     build,
   };
 });

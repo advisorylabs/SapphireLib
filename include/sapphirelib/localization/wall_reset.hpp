@@ -92,4 +92,30 @@ struct WallFix {
 WallFix wallFix(const FieldMap& map, double xIn, double yIn, double headingDeg,
                 const DistanceSensorMount& mount, double readingIn, const WallResetConfig& config);
 
+/**
+ * @brief How far a heading error moves a reading off a perimeter wall, as one standard deviation
+ *
+ * A beam meeting a wall at incidence a reads d / cos(a) for a perpendicular distance d, so a
+ * heading off by e moves the reading by about range * tan(a) * e: nothing for a beam square on, as
+ * much as the range at 45 degrees. A tank faces where it drives, so it reads walls at a slant far
+ * more than a holonomic drive holding a square heading, and the IMU's drift and scale error show
+ * there. e is the heading's own uncertainty, and the turn rate times how unsure the reading's age
+ * is: mid-turn, a reading's beam points wherever the robot faced when the sensor measured.
+ * tan(a) is capped at 3 (72 degrees). See LocalizerConfig::headingSigmaDeg
+ *
+ * @param map the field, for its walls
+ * @param xIn where the robot is, x, in inches
+ * @param yIn y, in inches
+ * @param beamHeadingDeg the heading the reading's beam was cast at, in degrees
+ * @param mount where the sensor is on the robot
+ * @param rangeIn the reading, in inches
+ * @param headingSigmaDeg the heading's uncertainty, in degrees (1 standard deviation)
+ * @param turnRateDegPerS how fast the robot is turning, in degrees per second
+ * @param jitterMs how unsure the reading's age is, in milliseconds (1 standard deviation)
+ * @return double the blur, in inches. 0 for a beam that meets no wall
+ */
+double headingBlurIn(const FieldMap& map, double xIn, double yIn, double beamHeadingDeg,
+                     const DistanceSensorMount& mount, double rangeIn, double headingSigmaDeg,
+                     double turnRateDegPerS, double jitterMs);
+
 } // namespace sapphirelib::localization

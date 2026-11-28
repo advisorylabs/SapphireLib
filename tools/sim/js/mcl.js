@@ -482,6 +482,28 @@
     return out;
   }
 
+  // headingBlurIn()'s cap on tan(incidence): 3 is 72 degrees off square
+  const kMaxBlurTangent = 3.0;
+
+  /**
+   * wall_reset.cpp's headingBlurIn(): how far a heading error moves a reading off a perimeter wall,
+   * as one standard deviation in inches. A beam meeting a wall at incidence a reads d / cos(a) for a
+   * perpendicular distance d, so a heading off by e moves the reading by about range * tan(a) * e:
+   * nothing square on, as much as the range at 45 degrees. e is the heading's own uncertainty and
+   * the turn rate times the reading's timing jitter. 0 for a beam that meets no wall.
+   */
+  function headingBlurIn(map, xIn, yIn, beamHeadingDeg, mount, rangeIn, headingSigmaDeg, turnRateDegPerS, jitterMs) {
+    const ray = sensorRay(xIn, yIn, beamHeadingDeg, mount);
+    const hit = map.wallHit(ray.xIn, ray.yIn, ray.dirX, ray.dirY);
+    if (hit.wall < 0) return 0.0;
+    const across = hit.wall === 1 || hit.wall === 3 ? Math.abs(ray.dirX) : Math.abs(ray.dirY);
+    const tangent = across > 1e-9 ? Math.min(Math.sqrt(Math.max(0.0, 1.0 - across * across)) / across, kMaxBlurTangent)
+      : kMaxBlurTangent;
+    const headingRad = Math.max(headingSigmaDeg, 0.0) * kDegToRad;
+    const turnRad = Math.abs(turnRateDegPerS) * kDegToRad * Math.max(jitterMs, 0.0) / 1000.0;
+    return rangeIn * tangent * Math.hypot(headingRad, turnRad);
+  }
+
   // --- Distance resets (wall_reset.cpp) ---------------------------------------
 
   /** WallResetConfig's defaults. */
@@ -521,6 +543,13 @@
 
   const kOutsideLogPenalty = -30.0;
 
+  // sensor resetting (particle_filter.cpp): how closely an axis's fixes must agree, in inches, and
+  // how many sigmas off the map a reading may be and still say the estimate hasn't lost the robot.
+  // Tighter than LocalizerConfig::agreementSigmas' 3: a reading's noise is 5% of its range, so at 3
+  // sigmas a 60in reading still agrees with an estimate 9in off
+  const kSensorFixAgreeIn = 3.0;
+  const kSensorResetAgreeSigmas = 1.5;
+
   // e^x for recovery's fit, which only takes x <= 0: below -32 a particle counts as 0
   let fitExp = null;
 
@@ -536,7 +565,9 @@
       motionNoise: { baseIn: 0.02, perInch: 0.05, perDegreeIn: 0.005 },
       beam: beamModel(),
       resampleThreshold: 0.5,
-      recovery: { enabled: true, slowRate: 0.01, fastRate: 0.2, triggerRatio: 0.8, radiusIn: 18.0, maxFraction: 0.1 },
+      recovery: { enabled: true, slowRate: 0.01, fastRate: 0.2, triggerRatio: 0.8, radiusIn: 18.0, maxFraction: 0.1,
+        fromSensors: false, sensorMaxAngleDeg: 30.0, sensorMinSigmaIn: 1.0 },
+      wheelScale: { spread: 0.0, jitterPerIn: 0.0 },
       seed: 1,
     };
     for (const key of Object.keys(overrides)) {
@@ -579,14 +610,16 @@
     makeParticle(xIn, yIn, weight) {
       // score: how well the last weigh() explained this particle's readings,
       // relative to the best (1). For drawing only
-      return { xIn, yIn, weight, score: 1, recovered: false };
+      return { xIn, yIn, weight, scale: 1, score: 1, recovered: false };
     }
 
     reset(xIn, yIn, spreadIn) {
       const weight = 1.0 / this.particles.length;
+      const scaleSpread = this.config.wheelScale.spread;
       for (const p of this.particles) {
         p.xIn = xIn + spreadIn * this.rng.gaussian();
         p.yIn = yIn + spreadIn * this.rng.gaussian();
+        p.scale = scaleSpread > 0.0 ? 1.0 + scaleSpread * this.rng.gaussian() : 1.0;
         p.weight = weight;
         p.score = 1;
         p.recovered = false;
@@ -600,9 +633,11 @@
       const weight = 1.0 / this.particles.length;
       const width = this.map.maxXIn - this.map.minXIn;
       const height = this.map.maxYIn - this.map.minYIn;
+      const scaleSpread = this.config.wheelScale.spread;
       for (const p of this.particles) {
         p.xIn = this.map.minXIn + this.rng.uniform() * width;
         p.yIn = this.map.minYIn + this.rng.uniform() * height;
+        p.scale = scaleSpread > 0.0 ? 1.0 + scaleSpread * this.rng.gaussian() : 1.0;
         p.weight = weight;
         p.score = 1;
         p.recovered = false;
@@ -614,15 +649,20 @@
 
     predict(dxIn, dyIn, turnedDeg) {
       const noise = this.config.motionNoise;
-      const sigmaIn = noise.baseIn + noise.perInch * Math.hypot(dxIn, dyIn) +
-        noise.perDegreeIn * Math.abs(turnedDeg);
+      const travelIn = Math.hypot(dxIn, dyIn);
+      const sigmaIn = noise.baseIn + noise.perInch * travelIn + noise.perDegreeIn * Math.abs(turnedDeg);
+      const jitter = this.config.wheelScale.jitterPerIn * travelIn;
       for (const p of this.particles) {
-        p.xIn += dxIn + sigmaIn * this.rng.fastGaussian();
-        p.yIn += dyIn + sigmaIn * this.rng.fastGaussian();
+        p.xIn += p.scale * dxIn + sigmaIn * this.rng.fastGaussian();
+        p.yIn += p.scale * dyIn + sigmaIn * this.rng.fastGaussian();
+        if (jitter > 0.0) p.scale += jitter * this.rng.fastGaussian();
       }
     }
 
     weigh(headingDeg, readings) {
+      // sensor resetting's: what the next resample's fresh particles are placed from
+      this.lastHeadingDeg = headingDeg;
+      this.lastReadings = readings;
       const sensorCount = Math.min(readings.length, this.sensors.length);
       const beam = this.config.beam;
       const used = this.usedSensors;
@@ -757,9 +797,14 @@
         const maxX = wholeField ? map.maxXIn : Math.min(map.maxXIn, center.xIn + radius);
         const minY = wholeField ? map.minYIn : Math.max(map.minYIn, center.yIn - radius);
         const maxY = wholeField ? map.maxYIn : Math.min(map.maxYIn, center.yIn + radius);
+        // sensor resetting: placed where the readings put the robot, along each axis one fixes
+        const fix = this.config.recovery.fromSensors ? this.sensorFix(center) : null;
         for (let j = kept; j < count; ++j) {
           out[j].xIn = minX + this.rng.uniform() * (maxX - minX);
           out[j].yIn = minY + this.rng.uniform() * (maxY - minY);
+          if (fix && fix.x) out[j].xIn = fix.x.valueIn + fix.x.sigmaIn * this.rng.gaussian();
+          if (fix && fix.y) out[j].yIn = fix.y.valueIn + fix.y.sigmaIn * this.rng.gaussian();
+          out[j].scale = center.wheelScale;
           out[j].score = 0;
           out[j].recovered = true;
         }
@@ -774,15 +819,70 @@
       return true;
     }
 
+    /**
+     * Sensor resetting (particle_filter.cpp's sensorFix()): where the last weigh()'s readings put
+     * the robot, from near `center`: each reading that meets a perimeter wall within
+     * recovery.sensorMaxAngleDeg of square fixes x or y (wallFix()), the fixes along an axis
+     * averaged by their noise. Only once the estimate has lost the robot (at most one reading within
+     * kSensorResetAgreeSigmas of what the map says from `center`): a reading off something the map
+     * doesn't have (another robot, an element) also drops the fit, but the others still agree, and
+     * it would fix the robot in the wrong place. An axis whose fixes disagree by more than
+     * kSensorFixAgreeIn, or land further than recovery.radiusIn from `center`, isn't fixed.
+     * { x, y }, each { valueIn, sigmaIn } (at least sensorMinSigmaIn) or null.
+     */
+    sensorFix(center) {
+      const fixes = { x: [], y: [] };
+      const readings = this.lastReadings || [];
+      const beam = this.config.beam;
+      let agreeing = 0;
+      for (let s = 0; s < Math.min(readings.length, this.sensors.length); ++s) {
+        const r = readings[s];
+        if (!r.valid) continue;
+        const ray = sensorRay(center.xIn, center.yIn, this.lastHeadingDeg, this.sensors[s]);
+        const expectedIn = this.map.castRayIn(ray.xIn, ray.yIn, ray.dirX, ray.dirY);
+        if (Math.abs(r.distanceIn - expectedIn) <= kSensorResetAgreeSigmas * readingSigmaIn(beam, r)) ++agreeing;
+      }
+      if (agreeing > 1) return { x: null, y: null };
+      for (let s = 0; s < Math.min(readings.length, this.sensors.length); ++s) {
+        const r = readings[s];
+        if (!r.valid) continue;
+        const f = wallFix(this.map, center.xIn, center.yIn, this.lastHeadingDeg, this.sensors[s], r.distanceIn,
+          wallResetConfig({ maxAngleDeg: this.config.recovery.sensorMaxAngleDeg }));
+        if (!f.ok) continue;
+        const sigma = readingSigmaIn(this.config.beam, r);
+        fixes[f.axis].push({ valueIn: f.valueIn, weight: 1.0 / (sigma * sigma) });
+      }
+      const recovery = this.config.recovery;
+      const axis = (list, centerIn) => {
+        if (list.length === 0) return null;
+        let lo = Infinity;
+        let hi = -Infinity;
+        let value = 0.0;
+        let weight = 0.0;
+        for (const f of list) {
+          lo = Math.min(lo, f.valueIn);
+          hi = Math.max(hi, f.valueIn);
+          value += f.weight * f.valueIn;
+          weight += f.weight;
+        }
+        value /= weight;
+        if (hi - lo > kSensorFixAgreeIn) return null;
+        if (recovery.radiusIn > 0.0 && Math.abs(value - centerIn) > recovery.radiusIn) return null;
+        return { valueIn: value, sigmaIn: Math.max(recovery.sensorMinSigmaIn, 1.0 / Math.sqrt(weight)) };
+      };
+      return { x: axis(fixes.x, center.xIn), y: axis(fixes.y, center.yIn) };
+    }
+
     estimate() {
       const out = {
         xIn: 0, yIn: 0, varianceXIn2: 0, varianceYIn2: 0, covarianceXYIn2: 0, spreadIn: 0,
-        effectiveParticles: 0,
+        effectiveParticles: 0, wheelScale: 0,
       };
       let sumSquares = 0.0;
       for (const p of this.particles) {
         out.xIn += p.weight * p.xIn;
         out.yIn += p.weight * p.yIn;
+        out.wheelScale += p.weight * p.scale;
         sumSquares += p.weight * p.weight;
       }
       for (const p of this.particles) {
@@ -852,6 +952,7 @@
     to.xIn = from.xIn;
     to.yIn = from.yIn;
     to.weight = from.weight;
+    to.scale = from.scale;
     to.score = from.score;
     to.recovered = from.recovered;
   }
@@ -905,6 +1006,7 @@
     ReadingScorer,
     distanceReadingFromMm,
     compensateLatency,
+    headingBlurIn,
     wallResetConfig,
     wallFix,
     filterConfig,

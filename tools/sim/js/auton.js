@@ -154,7 +154,7 @@
       const models = dt.axisModels;
       const known = plans.get(sections);
       if (known && known.models === models) return known.result;
-      const result = T.generateTrajectory(sections, models);
+      const result = dt.isTank ? T.generateTankTrajectory(sections, models) : T.generateTrajectory(sections, models);
       plans.set(sections, { models, result });
       return result;
     }
@@ -266,9 +266,8 @@
         });
       },
 
-      /** Holonomic only, until the tank's follower (RAMSETE) lands. */
+      /** On a tank, the tank's plan (generateTankTrajectory()) and follower (RAMSETE or LTV). */
       *followTrajectory(sections, config = {}) {
-        if (dt.isTank) return holonomicOnly('followTrajectory');
         yield* begin();
         const result = planFor(sections);
         if (!result.ok) return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
@@ -278,10 +277,6 @@
       },
 
       planTrajectory(sections) {
-        if (dt.isTank) {
-          holonomicOnly('planTrajectory');
-          return false;
-        }
         return planFor(sections).ok;
       },
 
@@ -339,10 +334,6 @@
       },
 
       *waitUntilWaypoint(waypoint) {
-        if (dt.isTank) {
-          holonomicOnly('waitUntilWaypoint');
-          return false;
-        }
         return yield* waitWhileRunning(() => {
           if (!plan || waypoint >= plan.waypointIn.length) return false;
           const progress = dt.trajectoryProgress();

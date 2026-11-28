@@ -40,6 +40,17 @@
     { waypoints: [{ xIn: 24, yIn: -20 }, { xIn: -20, yIn: -44 }, { xIn: -48, yIn: -60, headingDeg: 0 }] },
   ];
 
+  // The tank's tour: a fast curve, slower onto a line to a stop facing +x (point 4), then backing
+  // home along an arc. A tank faces along its path, so TOUR_CHAIN's last leg (arriving from the
+  // east, facing 0) would loop; this one backs up instead, since its first point is behind the
+  // robot where it stops
+  const TANK_TOUR = [
+    { waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -46, yIn: -30 }, { xIn: -30, yIn: -8 }] },
+    { waypoints: [{ xIn: -6, yIn: 0, headingDeg: 90 }, { xIn: 12, yIn: 0 }], constraints: { voltageBudget: 7.0 },
+      stopAtEnd: true },
+    { waypoints: [{ xIn: -28, yIn: -18 }, { xIn: -48, yIn: -60, headingDeg: 0 }] },
+  ];
+
   // A branch at speed, the way examples/trajectory.cpp's branchAtSpeed() is written: a trunk up the
   // left side that ends at 30in/s, and two branches carrying on from its end. The front distance
   // sensor picks one at the junction: clear ahead, straight on; something within 36in (the
@@ -338,11 +349,11 @@
   }
 
   /** Plans the branch routine's pieces: { ok, error, trunk, straight, swerve, homeFromStraight, homeFromSwerve }. */
-  function planBranch(models) {
+  function planBranch(models, tank = false) {
     const out = { ok: false, error: '' };
     const step = (name, sections, options) => {
       if (out.error) return;
-      const r = T.generateTrajectory(sections, models, options);
+      const r = tank ? T.generateTankTrajectory(sections, models, options) : T.generateTrajectory(sections, models, options);
       if (!r.ok) out.error = `${name}: ${r.error}`;
       out[name] = r.trajectory;
     };
@@ -416,9 +427,9 @@
       name: 'Trajectory tour',
       description: 'followTrajectory() through a three-section chain in the background: fast, slower to a stop, ' +
         'then back home at a sharp angle. The routine waits for the stop (waitUntilWaypoint()) as a mechanism would. ' +
-        'On the holonomic drive: the tank has no trajectory follower yet.',
+        'On the holonomic drive, which turns while it slides: a tank would loop at the end (see Tank trajectory tour).',
       start: { xIn: -48, yIn: -60, headingDeg: 0 },
-      // followTrajectory() is holonomic only until the tank's follower (RAMSETE) lands
+      // the holonomic drive's chain: its last leg arrives from the east facing 0
       world: { drive: 'holonomic' },
       *run(robot) {
         const a = A.create(robot);
@@ -432,11 +443,28 @@
       },
     },
     {
+      id: 'tankTrajectory',
+      name: 'Tank trajectory tour',
+      description: 'followTrajectory() on the tank (RAMSETE): a fast curve, slower onto a line to a stop, then ' +
+        'backing home along an arc, facing where it drives the whole way. The routine waits for the stop ' +
+        '(waitUntilWaypoint()) as a mechanism would.',
+      start: { xIn: -48, yIn: -60, headingDeg: 0 },
+      *run(robot) {
+        const a = A.create(robot);
+        a.setPose(-48, -60, 0);
+        if (!a.planTrajectory(TANK_TOUR)) return;
+        a.runAsync(function* () { yield* a.followTrajectory(TANK_TOUR); });
+        // the stop at the end of the second section is point 4
+        yield* a.waitUntilWaypoint(4);
+        yield* a.waitForMotion();
+      },
+    },
+    {
       id: 'branch',
       name: 'Branch at speed',
       description: 'A trajectory that branches on the front distance sensor without stopping: clear ahead, ' +
         'straight on; turn on the Defender and it swerves right. Then home from wherever it stopped. On the ' +
-        'holonomic drive: the tank has no trajectory follower yet.',
+        'holonomic drive (planBranch() plans the tank\'s too).',
       start: { xIn: -48, yIn: -60, headingDeg: 0 },
       world: { drive: 'holonomic' },
       *run(robot) {
@@ -481,8 +509,8 @@
         elements: robotSeen(),
         recesses: toggleRecesses(),
       },
-      // devices.cpp's localizer: tune.cpp's correction rate, and its 33ms period
-      localizer: { config: { maxCorrectionRateInPerS: 18.0 }, periodMs: 33 },
+      // devices.cpp's localizer: LocalizerConfig's defaults, and tune.cpp's 30ms period
+      localizer: { periodMs: 30 },
       // it doesn't end where it started
       correctsWithMcl: false,
       run: triplePinPoints,
@@ -490,7 +518,7 @@
   ];
 
   return {
-    ROUTINES, TOUR_CHAIN, BRANCH, planBranch,
+    ROUTINES, TOUR_CHAIN, TANK_TOUR, BRANCH, planBranch,
     TRIPLE_PIN, kGoalSeatIn, kPinSeatIn, kFrontIn, kRobotWidthIn, kRobotLengthIn, ROBOT_SENSOR_MOUNTS,
     kAutoClawFromRun, kPinApproach, kPinPastIn, kGoalApproach,
   };

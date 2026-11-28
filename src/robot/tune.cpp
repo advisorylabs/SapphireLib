@@ -34,10 +34,11 @@ using sapphirelib::tuning::TuneSchema;
 namespace {
 
 // The distance sensors measure at about 30Hz, and PROS has no way to make them
-// faster, so the localizer reads them about that often: every reading once. Any
-// faster and it would weigh the same reading twice, as if it were two; 50ms
-// skipped a third of them.
-constexpr std::uint32_t kDefaultLocalizerPeriodMs = 33;
+// faster, so the localizer reads them about that often. 50ms skipped a third
+// of them. 30ms weighs the odd one twice, but in the simulator's tank it beat
+// 33ms (which, with the update's own time, runs every 35-40ms): the worst error
+// on worn wheels 2.5in against 3.1.
+constexpr std::uint32_t kDefaultLocalizerPeriodMs = 30;
 
 // Everything this robot's TUNE.CFG may set besides mcl.*: the PID page's
 // five controllers (by their telemetry channel names), Auto-Tune's two drive
@@ -45,8 +46,8 @@ constexpr std::uint32_t kDefaultLocalizerPeriodMs = 33;
 // the tank, a file with the holonomic drive's keys (pid.hold, pid.trackStrafe,
 // model.strafe) is rejected whole, and the code's tuning runs instead: the
 // screen's Tune line says which line. Delete them, and their old gains with
-// them, which were for the other chassis. TODO: the analyzer still writes
-// them (tools/analyzer/js/tunefile.js).
+// them, which were for the other chassis. tools/analyzer/js/tunefile.js
+// mirrors this (its test reads it).
 TuneSchema schema() {
     return TuneSchema{
         .pids = {"drive", "turn", "lift", "trackFwd", "trackTurn"},
@@ -112,13 +113,11 @@ const TuneStatus& tuneStatus() {
 }
 
 LocalizerConfig localizerSettings() {
-    LocalizerConfig config;
-    // The library's 4in/s let odometry run 10in behind the localizer on a
-    // drive to the goal (SL000021), so the robot hit it at full
-    // power still thinking it was short. TUNE.CFG's mcl.maxCorrectionRateInPerS
-    // still overrides this.
-    config.maxCorrectionRateInPerS = 18.0;
-    return profile().applyTo(config);
+    // LocalizerConfig's defaults, which since the MCL tank work ease a
+    // correction in at up to 18in/s (4in/s let odometry run 10in behind the
+    // localizer on a drive to the goal, SL000021), with TUNE.CFG's mcl.* lines
+    // on top
+    return profile().applyTo(LocalizerConfig{});
 }
 
 std::uint32_t localizerPeriodMs() {

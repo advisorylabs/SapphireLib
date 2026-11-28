@@ -35,7 +35,9 @@ test('golden file: the same values tune_profile_test.cpp checks', () => {
   });
   const settings = TF.localizerSettings(p);
   assert.equal(settings['filter.particleCount'], 400);
-  assert.equal(settings.maxCorrectionRateInPerS, 4);
+  // not in the file: LocalizerConfig's default, as tune_profile_test.cpp checks
+  assert.equal(settings.maxCorrectionRateInPerS,
+    TF.LOCALIZER_SETTINGS.find((s) => s.key === 'maxCorrectionRateInPerS').default);
   assert.equal(settings.periodMs, 50);
 });
 
@@ -43,7 +45,7 @@ test('LOCALIZER_SETTINGS mirrors the C++ table, key for key and range for range'
   const cpp = fs.readFileSync(path.join(repo, 'src', 'sapphirelib', 'localization', 'localizer_config.cpp'), 'utf8');
   const rows = [...cpp.matchAll(/\{\{"([\w.]+)", ([-\d.e]+), ([-\d.e]+), (true|false)\}/g)]
     .map((m) => ({ key: m[1], min: Number(m[2]), max: Number(m[3]), whole: m[4] === 'true' }));
-  assert.equal(rows.length, 27);
+  assert.equal(rows.length, 36);
   assert.deepEqual(TF.LOCALIZER_SETTINGS.map(({ key, min, max, whole }) => ({ key, min, max, whole })), rows);
   for (const s of TF.LOCALIZER_SETTINGS) {
     assert.ok(s.default >= s.min && s.default <= s.max, `${s.key} default in range`);
@@ -112,17 +114,17 @@ test('revise() bumps the revision, logs what changed, and keeps everything else'
   const date = new Date('2026-10-02T12:00:00Z');
   const r = TF.revise(start, [
     { key: 'mcl.sensorLatencyMs', value: 45 },
-    { key: 'pid.hold', value: { kP: 0.2, kI: 0, kD: 0.012 } },
+    { key: 'pid.trackTurn', value: { kP: 0.2, kI: 0, kD: 0.012 } },
     { key: 'mcl.filter.particleCount', value: 400 }, // unchanged: left out of the log
   ], { source: 'sim tuner', date });
   assert.equal(r.error, null);
   assert.equal(r.profile.revision, 8);
   assert.deepEqual(r.changes, [
-    { key: 'pid.hold', from: '', to: '0.2,0,0.012' },
+    { key: 'pid.trackTurn', from: '', to: '0.2,0,0.012' },
     { key: 'mcl.sensorLatencyMs', from: '42.5', to: '45' },
   ]);
   assert.equal(r.profile.changelog[0],
-    'r8 2026-10-02 sim tuner: pid.hold code -> 0.2,0,0.012; mcl.sensorLatencyMs 42.5 -> 45');
+    'r8 2026-10-02 sim tuner: pid.trackTurn code -> 0.2,0,0.012; mcl.sensorLatencyMs 42.5 -> 45');
   assert.deepEqual(r.profile.pids.drive, start.pids.drive);
   assert.equal(start.revision, 7, 'the original is untouched');
   // the robot reads what was written
@@ -138,6 +140,22 @@ test('revise() bumps the revision, logs what changed, and keeps everything else'
   const removed = TF.revise(start, [{ key: 'model.turn', value: null }], { date });
   assert.equal(removed.profile.models.turn, undefined);
   assert.match(removed.profile.changelog[0], /model\.turn 0\.61,0\.0452,0\.0066 -> code$/);
+});
+
+test('ROBOT_SCHEMA is src/robot/tune.cpp\'s schema(): the tank\'s keys, and the holonomic ones rejected', () => {
+  const cpp = fs.readFileSync(path.join(repo, 'src', 'robot', 'tune.cpp'), 'utf8');
+  const from = cpp.indexOf('TuneSchema schema()');
+  const body = cpp.slice(from, cpp.indexOf('\n}', from));
+  const list = (field) => [...body.match(new RegExp(`\\.${field} = \\{([^}]*)\\}`))[1].matchAll(/"([^"]+)"/g)]
+    .map((m) => m[1]);
+  assert.deepEqual(TF.ROBOT_SCHEMA.pids, list('pids'));
+  assert.deepEqual(TF.ROBOT_SCHEMA.models, list('models'));
+  assert.deepEqual(TF.ROBOT_SCHEMA.values.map((v) => v.key), [...body.matchAll(/\.key = "([^"]+)"/g)].map((m) => m[1]));
+  for (const key of ['pid.hold', 'pid.trackStrafe', 'model.strafe']) {
+    const r = TF.parse(`format=1\n${key}=1,0,0\n`);
+    assert.equal(r.ok, false, key);
+    assert.equal(r.errorLine, 2, key);
+  }
 });
 
 test('a long history is trimmed to fit what the robot reads', () => {

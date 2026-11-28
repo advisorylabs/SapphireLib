@@ -80,7 +80,7 @@ jobs:
               tests/chassis/orbit_math_test.cpp) extra="src/sapphirelib/util/angle.cpp" ;;
               tests/control/heading_hold_test.cpp) extra="src/sapphirelib/util/angle.cpp" ;;
               tests/localization/particle_filter_test.cpp)
-                extra="src/sapphirelib/localization/field_map.cpp src/sapphirelib/localization/sensor_model.cpp" ;;
+                extra="src/sapphirelib/localization/field_map.cpp src/sapphirelib/localization/sensor_model.cpp src/sapphirelib/localization/wall_reset.cpp" ;;
               tests/localization/wall_reset_test.cpp)
                 extra="src/sapphirelib/localization/field_map.cpp src/sapphirelib/localization/sensor_model.cpp" ;;
               tests/localization/mount_calibration_test.cpp)
@@ -92,11 +92,13 @@ jobs:
               tests/motion/target_approach_test.cpp)
                 extra="src/sapphirelib/motion/exit_tracker.cpp src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/util/angle.cpp" ;;
               tests/motion/trajectory_generator_test.cpp)
-                extra="src/sapphirelib/motion/trajectory.cpp src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/holonomic_feedforward.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/util/angle.cpp" ;;
+                extra="src/sapphirelib/motion/trajectory.cpp src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/tank_path.cpp src/sapphirelib/motion/holonomic_feedforward.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/util/angle.cpp" ;;
               tests/motion/boomerang_math_test.cpp)
                 extra="src/sapphirelib/motion/exit_tracker.cpp src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/tuning/gain_design.cpp src/sapphirelib/util/angle.cpp" ;;
               tests/motion/holonomic_tracking_test.cpp)
-                extra="src/sapphirelib/motion/holonomic_feedforward.cpp src/sapphirelib/motion/trajectory_generator.cpp src/sapphirelib/motion/trajectory.cpp src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/pure_pursuit_math.cpp src/sapphirelib/motion/path.cpp src/sapphirelib/motion/exit_tracker.cpp src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/tuning/gain_design.cpp src/sapphirelib/util/angle.cpp" ;;
+                extra="src/sapphirelib/motion/holonomic_feedforward.cpp src/sapphirelib/motion/trajectory_generator.cpp src/sapphirelib/motion/trajectory.cpp src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/tank_path.cpp src/sapphirelib/motion/pure_pursuit_math.cpp src/sapphirelib/motion/path.cpp src/sapphirelib/motion/exit_tracker.cpp src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/tuning/gain_design.cpp src/sapphirelib/util/angle.cpp" ;;
+              tests/motion/tank_trajectory_test.cpp)
+                extra="src/sapphirelib/motion/tank_path.cpp src/sapphirelib/motion/tank_tracking.cpp src/sapphirelib/motion/holonomic_tracking.cpp src/sapphirelib/motion/holonomic_feedforward.cpp src/sapphirelib/motion/trajectory_generator.cpp src/sapphirelib/motion/trajectory.cpp src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/pure_pursuit_math.cpp src/sapphirelib/motion/exit_tracker.cpp src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp src/sapphirelib/util/angle.cpp" ;;
               tests/odom/odometry_math_test.cpp) extra="src/sapphirelib/util/angle.cpp" ;;
               tests/sensors/imu_scale_math_test.cpp) extra="src/sapphirelib/util/angle.cpp" ;;
               tests/telemetry/channel_test.cpp)

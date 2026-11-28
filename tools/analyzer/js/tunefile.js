@@ -65,26 +65,38 @@
     { key: 'filter.recovery.triggerRatio', min: 0, max: 1, whole: false, default: 0.8 },
     { key: 'filter.recovery.radiusIn', min: 0, max: 200, whole: false, default: 18 },
     { key: 'filter.recovery.maxFraction', min: 0, max: 1, whole: false, default: 0.1 },
+    { key: 'filter.recovery.fromSensors', min: 0, max: 1, whole: true, default: 1 },
+    { key: 'filter.recovery.sensorMaxAngleDeg', min: 0, max: 60, whole: false, default: 30 },
+    { key: 'filter.recovery.sensorMinSigmaIn', min: 0, max: 20, whole: false, default: 1 },
+    { key: 'filter.wheelScale.spread', min: 0, max: 0.2, whole: false, default: 0.02 },
+    { key: 'filter.wheelScale.jitterPerIn', min: 0, max: 0.05, whole: false, default: 0.001 },
     { key: 'filter.seed', min: 0, max: 4294967295, whole: true, default: 1 },
     { key: 'startSpreadIn', min: 0, max: 72, whole: false, default: 2 },
     { key: 'sensorLatencyMs', min: 0, max: 500, whole: false, default: 30 },
     { key: 'minConfidence', min: 0, max: 63, whole: true, default: 20 },
     { key: 'maxTurnRateDegPerS', min: 0, max: 5000, whole: false, default: 200 },
+    { key: 'headingSigmaDeg', min: 0, max: 20, whole: false, default: 0.5 },
+    { key: 'turnJitterMs', min: 0, max: 100, whole: false, default: 10 },
     { key: 'correctOdometry', min: 0, max: 1, whole: true, default: 1 },
     { key: 'waitForSetPose', min: 0, max: 1, whole: true, default: 1 },
     { key: 'maxCorrectionSpreadIn', min: 0, max: 100, whole: false, default: 3 },
     { key: 'minAgreeingSensors', min: 0, max: 16, whole: true, default: 2 },
     { key: 'agreementSigmas', min: 0, max: 100, whole: false, default: 3 },
-    { key: 'maxCorrectionRateInPerS', min: 0, max: 1000, whole: false, default: 4 },
+    { key: 'maxCorrectionRateInPerS', min: 0, max: 1000, whole: false, default: 18 },
+    { key: 'minCorrectionRateInPerS', min: 0, max: 1000, whole: false, default: 4 },
+    { key: 'correctionTimeS', min: 0, max: 10, whole: false, default: 0.25 },
   ];
 
-  /** The localizer's update period: not a LocalizerConfig field, so the robot names it itself. */
-  const DEFAULT_PERIOD_MS = 50;
+  /** The localizer's update period: not a LocalizerConfig field, so the robot names it itself (tune.cpp). */
+  const DEFAULT_PERIOD_MS = 30;
 
-  /** What 96671H's robot accepts besides mcl.*: schema() in src/robot/tune.cpp. */
+  /**
+   * What 96671H's robot accepts besides mcl.*: schema() in src/robot/tune.cpp (test/tunefile.test.js
+   * reads it). The tank's: no pid.hold, pid.trackStrafe or model.strafe, which the robot rejects.
+   */
   const ROBOT_SCHEMA = {
-    pids: ['drive', 'turn', 'hold', 'lift', 'trackFwd', 'trackStrafe', 'trackTurn'],
-    models: ['fwd', 'strafe', 'turn'],
+    pids: ['drive', 'turn', 'lift', 'trackFwd', 'trackTurn'],
+    models: ['fwd', 'turn'],
     values: [
       { key: 'lift.gravityVolts', min: -12, max: 12, whole: false },
       { key: 'mcl.periodMs', min: 10, max: 1000, whole: true },

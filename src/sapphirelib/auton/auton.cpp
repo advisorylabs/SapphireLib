@@ -114,7 +114,7 @@ std::optional<motion::MotionResult> begin(const char* kind) {
 }
 
 // runs a motion on whichever drivetrain use() was given: both have the same motions
-template <class Motion> motion::MotionResult onChassis(Motion&& motion) {
+template <class Motion> auto onChassis(Motion&& motion) {
     return holonomic != nullptr ? motion(*holonomic) : motion(*tank);
 }
 
@@ -161,8 +161,10 @@ bool sameSections(const std::vector<motion::TrajectorySection>& a,
     for (std::size_t s = 0; s < a.size(); ++s) {
         const motion::TrajectorySection& x = a[s];
         const motion::TrajectorySection& y = b[s];
-        if (x.stopAtEnd != y.stopAtEnd || x.waypoints.size() != y.waypoints.size() ||
+        if (x.stopAtEnd != y.stopAtEnd || x.direction != y.direction ||
+            x.waypoints.size() != y.waypoints.size() ||
             x.constraints.voltageBudget != y.constraints.voltageBudget ||
+            x.constraints.maxLateralAccelInPerS2 != y.constraints.maxLateralAccelInPerS2 ||
             !sameLimits(x.constraints.forward, y.constraints.forward) ||
             !sameLimits(x.constraints.strafe, y.constraints.strafe) ||
             !sameLimits(x.constraints.turn, y.constraints.turn)) {
@@ -196,10 +198,18 @@ std::vector<std::unique_ptr<Plan>>& plans() {
     return instance;
 }
 
+// the drivetrain's models now; a tank's with no strafe
+chassis::HolonomicAxisModels planModels() {
+    if (holonomic != nullptr) return holonomic->axisModels();
+    const chassis::TankAxisModels models = tank->axisModels();
+    return chassis::HolonomicAxisModels{
+        .forward = models.forward, .strafe = {}, .turn = models.turn};
+}
+
 // the plan for these sections from the drivetrain's models now: made the first time, and again if
 // Auto-Tune or TUNE.CFG has changed the models since
 const Plan& planFor(const std::vector<motion::TrajectorySection>& sections) {
-    const chassis::HolonomicAxisModels models = holonomic->axisModels();
+    const chassis::HolonomicAxisModels models = planModels();
     std::lock_guard<pros::Mutex> lock(planMutex());
     for (auto it = plans().rbegin(); it != plans().rend(); ++it) {
         if (sameModels((*it)->models, models) && sameSections((*it)->sections, sections)) {
@@ -208,7 +218,11 @@ const Plan& planFor(const std::vector<motion::TrajectorySection>& sections) {
     }
     const std::uint64_t startUs = sapphirelib::micros();
     auto plan = std::make_unique<Plan>(
-        Plan{sections, models, motion::generateTrajectory(sections, models)});
+        Plan{sections, models,
+             holonomic != nullptr ? motion::generateTrajectory(sections, models)
+                                  : motion::generateTrajectory(
+                                        sections, chassis::TankAxisModels{.forward = models.forward,
+                                                                          .turn = models.turn})});
     const double planMs = (sapphirelib::micros() - startUs) / 1000.0;
     if (plan->result.ok) {
         SAPPHIRELIB_LOG_INFO("auton", "trajectory planned in %.1fms: %.2fs over %.0fin", planMs,
@@ -399,15 +413,17 @@ motion::MotionResult followPath(std::vector<motion::Waypoint> points, PathOption
 
 motion::MotionResult followTrajectory(const std::vector<motion::TrajectorySection>& sections,
                                       motion::TrajectoryFollowConfig config) {
-    if (holonomic == nullptr) return holonomicOnly("followTrajectory");
     if (auto skip = begin("followTrajectory")) return *skip;
     const Plan& plan = planFor(sections);
     if (!plan.result.ok) return motion::MotionResult{.reason = motion::ExitReason::aborted};
     // the number this trajectory's motion will have: until it starts, the progress is still
     // whichever trajectory ran last
-    trajectoryMotion.store(holonomic->trajectoryProgress().motion + 1);
+    trajectoryMotion.store(
+        onChassis([](auto& drivetrain) { return drivetrain.trajectoryProgress(); }).motion + 1);
     trajectoryPlan.store(&plan.result);
-    return holonomic->followTrajectory(plan.result.trajectory, *odometry, std::move(config));
+    return onChassis([&](auto& drivetrain) {
+        return drivetrain.followTrajectory(plan.result.trajectory, *odometry, std::move(config));
+    });
 }
 
 motion::MotionResult approach(double xIn, double yIn, motion::ApproachConfig config,
@@ -420,8 +436,9 @@ motion::MotionResult approach(double xIn, double yIn, motion::ApproachConfig con
 }
 
 bool planTrajectory(const std::vector<motion::TrajectorySection>& sections) {
-    if (holonomic == nullptr) {
-        holonomicOnly("planTrajectory");
+    if (holonomic == nullptr && tank == nullptr) {
+        SAPPHIRELIB_LOG_ERROR("auton", "planTrajectory: no drivetrain - call auton::use() in "
+                                       "initialize()");
         return false;
     }
     return planFor(sections).result.ok;
@@ -478,8 +495,9 @@ bool waitUntilNear(double xIn, double yIn, double radiusIn) {
 }
 
 bool waitUntilWaypoint(std::size_t waypoint) {
-    if (holonomic == nullptr) {
-        holonomicOnly("waitUntilWaypoint");
+    if (holonomic == nullptr && tank == nullptr) {
+        SAPPHIRELIB_LOG_ERROR("auton", "waitUntilWaypoint: no drivetrain - call auton::use() in "
+                                       "initialize()");
         return false;
     }
     bool warned = false;
@@ -495,7 +513,8 @@ bool waitUntilWaypoint(std::size_t waypoint) {
             }
             return false;
         }
-        const motion::TrajectoryProgress progress = holonomic->trajectoryProgress();
+        const motion::TrajectoryProgress progress =
+            onChassis([](auto& drivetrain) { return drivetrain.trajectoryProgress(); });
         // a point at the very end counts despite rounding between the plan's last sample and it
         return progress.motion == trajectoryMotion.load() &&
                progress.distanceIn >= plan->waypointIn[waypoint] - 1e-6;

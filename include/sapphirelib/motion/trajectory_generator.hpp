@@ -33,7 +33,8 @@ struct TrajectoryResult {
 };
 
 /**
- * @brief Plan a trajectory through a chain of sections for a holonomic chassis
+ * @brief Plan a trajectory through a chain of sections for a holonomic chassis (the
+ * TankAxisModels overload below plans for a tank)
  *
  * Fits the path (see samplePath()), then plans the fastest speed along it that keeps every
  * section inside its constraints. The binding one is usually the voltage budget: at each point
@@ -82,6 +83,47 @@ TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& sectio
 TrajectoryResult generateTrajectory(const std::vector<TrajectoryWaypoint>& waypoints,
                                     const TrajectoryConstraints& constraints,
                                     const chassis::HolonomicAxisModels& models);
+
+/**
+ * @brief Plan a trajectory through a chain of sections for a tank chassis
+ *
+ * The path is sampleTankPath()'s: quintic Hermite splines the robot faces along (or backs along,
+ * TrajectorySection::direction), so a waypoint's heading is the way the path passes through it.
+ * The speed is planned as for a holonomic chassis with no strafe: at each point the forward and
+ * turn volts the measured models need must add up to no more than the budget, which is what the
+ * faster-turning side gets (left = forward + turn, right = forward - turn). That slows the plan
+ * on curves, harder the tighter they are; TrajectoryConstraints::maxLateralAccelInPerS2 can slow
+ * it more. Driven by TankDrivetrain::followTrajectory()
+ *
+ * @param sections the chain. See TrajectorySection
+ * @param models the chassis's measured axis models (TankDrivetrain::axisModels()). Both must be
+ * valid
+ * @param options where it starts and how it ends. By default, at rest at both
+ * @return TrajectoryResult the trajectory, or why there isn't one
+ *
+ * @b Example
+ * @code {.cpp}
+ * // out 36in, curving onto 90, then back up to the start: the second section backs up because
+ * // its point is behind the robot where it stops
+ * const std::vector<sapphirelib::motion::TrajectorySection> kOut{
+ *     {.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 24, .yIn = 36, .headingDeg =
+ * 90}}, .stopAtEnd = true},
+ *     {.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}}},
+ * };
+ * const auto out = sapphirelib::motion::generateTrajectory(kOut, drivetrain().axisModels());
+ * @endcode
+ */
+TrajectoryResult generateTrajectory(const std::vector<TrajectorySection>& sections,
+                                    const chassis::TankAxisModels& models,
+                                    const TrajectoryOptions& options = {});
+
+/**
+ * @brief Plan a tank trajectory through waypoints, all with the same constraints. One section;
+ * see the chain version above
+ */
+TrajectoryResult generateTrajectory(const std::vector<TrajectoryWaypoint>& waypoints,
+                                    const TrajectoryConstraints& constraints,
+                                    const chassis::TankAxisModels& models);
 
 /**
  * @brief The range of path accelerations the voltage budget allows at one point

@@ -14,7 +14,14 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegToRad = kPi / 180.0;
 
-// the reference with its motion taken out: where the plan ends, at rest
+// how close the start of a trajectory that carries on from another must be to that one's end:
+// planned with TrajectoryOptions::from they match exactly
+constexpr double kJoinPositionIn = 0.25;
+constexpr double kJoinHeadingDeg = 1.0;
+constexpr double kJoinSpeedInPerS = 0.5;
+
+} // namespace
+
 TrajectorySample atRest(TrajectorySample sample) {
     sample.speedInPerS = 0.0;
     sample.accelInPerS2 = 0.0;
@@ -30,13 +37,6 @@ TrajectorySample atRest(TrajectorySample sample) {
     return sample;
 }
 
-// how close the start of a trajectory that carries on from another must be to that one's end:
-// planned with TrajectoryOptions::from they match exactly
-constexpr double kJoinPositionIn = 0.25;
-constexpr double kJoinHeadingDeg = 1.0;
-constexpr double kJoinSpeedInPerS = 0.5;
-
-// whether a trajectory ends moving, so another has to carry on from it
 bool endsMoving(const Trajectory& trajectory) {
     const TrajectorySample& end = trajectory.samples().back();
     return !end.stop && end.speedInPerS > 0.0;
@@ -49,8 +49,6 @@ bool continuesFrom(const Trajectory& next, const Trajectory& previous) {
            std::fabs(wrapDegrees180(b.headingDeg - a.headingDeg)) <= kJoinHeadingDeg &&
            std::fabs(b.speedInPerS - a.speedInPerS) <= kJoinSpeedInPerS;
 }
-
-} // namespace
 
 TrackingErrors trackingErrors(const TrajectorySample& reference, const odom::Pose& pose,
                               const odom::Velocity& velocity) {

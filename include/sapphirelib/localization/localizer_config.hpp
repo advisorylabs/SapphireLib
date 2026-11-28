@@ -18,8 +18,14 @@ namespace sapphirelib::localization {
  * TUNE.CFG on the SD card overrides them without rebuilding
  */
 struct LocalizerConfig {
-    /** the particle filter: particle count, noise, the sensor model, recovery */
-    ParticleFilterConfig filter;
+    /**
+     * the particle filter: particle count, noise, the sensor model, recovery. A bare
+     * ParticleFilterConfig's, with wheel-scale particles (WheelScaleConfig: 2% spread, 0.1% per
+     * inch) and sensor resetting (RecoveryConfig::fromSensors) on: in the simulator's tank they cut
+     * the error along a worn-wheel tour by a third and a bump's recovery from 1.1s to 0.7s
+     */
+    ParticleFilterConfig filter{.recovery = {.fromSensors = true},
+                                .wheelScale = {.spread = 0.02, .jitterPerIn = 0.001}};
 
     /**
      * how far odometry's pose may be off, in inches (1 standard deviation), when particles are
@@ -42,6 +48,25 @@ struct LocalizerConfig {
      * sweeps across whatever it's pointed at while the sensor measures. Prediction keeps running
      */
     double maxTurnRateDegPerS = 200.0;
+
+    /**
+     * how far off the IMU's heading may be, in degrees (1 standard deviation): its drift, and its
+     * scale error times every degree turned. A reading off a wall at a slant moves by its range
+     * times tan(slant) per radian of heading error, so its noise widens by that much
+     * (headingBlurIn()); one square on doesn't move. A tank faces where it drives, so it reads
+     * walls at a slant far more than a holonomic drive holding a square heading. 0.5 by default: in
+     * the simulator's tank, with worn wheels and a drifting IMU, the worst error fell from 3.0in
+     * to 2.5
+     */
+    double headingSigmaDeg = 0.5;
+
+    /**
+     * how unsure a reading's age is, in milliseconds (1 standard deviation): the sensor measures
+     * every 33ms or so, and the localizer reads whichever it measured last. Times the turn rate, it
+     * adds to headingSigmaDeg: mid-turn a reading's beam points wherever the robot faced when it
+     * was measured. 10 by default
+     */
+    double turnJitterMs = 10.0;
 
     /** whether to correct odometry's pose. See MonteCarloLocalizer::setCorrectionEnabled() */
     bool correctOdometry = true;
@@ -67,11 +92,34 @@ struct LocalizerConfig {
     double agreementSigmas = 3.0;
 
     /**
-     * how fast a correction may move odometry's pose, in inches per second. A motion's derivative
-     * term sees this as extra speed, so keep it well under the drive's top speed. 0 or less jumps
+     * the fastest a correction may move odometry's pose, in inches per second. A motion's
+     * derivative term sees this as extra speed, so keep it well under the drive's top speed. With
+     * correctionTimeS, the cap on the rate it works out; without, the rate. 0 or less jumps. 18 by
+     * default (4 left odometry 10in behind on a drive to the goal, SL000021)
      */
-    double maxCorrectionRateInPerS = 4.0;
+    double maxCorrectionRateInPerS = 18.0;
+
+    /** the slowest a correction moves odometry's pose, in inches per second. 4 by default */
+    double minCorrectionRateInPerS = 4.0;
+
+    /**
+     * how long a correction takes to ease in, in seconds: the rate is the gap left over this,
+     * between minCorrectionRateInPerS and maxCorrectionRateInPerS (correctionRateInPerS()), so the
+     * small corrections of every update ease in gently and a bump's is taken out fast. 0.25 by
+     * default; 0 always moves at maxCorrectionRateInPerS
+     */
+    double correctionTimeS = 0.25;
 };
+
+/**
+ * @brief How fast odometry eases toward a correction (Odometry::setPositionCorrection())
+ *
+ * @param config maxCorrectionRateInPerS, minCorrectionRateInPerS and correctionTimeS
+ * @param remainingIn how far odometry's pose is from the correction yet, in inches
+ * @return double the rate, in inches per second: maxCorrectionRateInPerS without correctionTimeS,
+ * else remainingIn / correctionTimeS held between the two
+ */
+double correctionRateInPerS(const LocalizerConfig& config, double remainingIn);
 
 /**
  * @brief One LocalizerConfig field, by name

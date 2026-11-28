@@ -5,6 +5,7 @@
 #include <limits>
 #include <utility>
 
+#include "sapphirelib/localization/wall_reset.hpp"
 #include "sapphirelib/util/lookup_table.hpp"
 
 namespace sapphirelib::localization {
@@ -14,6 +15,13 @@ namespace {
 // added to the log weight of a particle outside the walls, where the robot can't be. Finite, so a
 // cloud that's all outside (odometry not in the field frame yet) is left alone instead of breaking
 constexpr double kOutsideLogPenalty = -30.0;
+
+// sensor resetting: how closely an axis's fixes must agree, in inches, and how many sigmas off the
+// map a reading may be and still say the estimate hasn't lost the robot. Tighter than
+// LocalizerConfig::agreementSigmas' 3: a reading's noise is 5% of its range, so at 3 sigmas a 60in
+// reading still agrees with an estimate 9in off
+constexpr double kSensorFixAgreeIn = 3.0;
+constexpr double kSensorResetAgreeSigmas = 1.5;
 
 // e^x for recovery's fit, which only ever takes x <= 0: 64 samples to the unit, so within
 // (1/64)^2 / 8 = 3.1e-5 of exp(x), relatively. Below -32 a particle explains the readings
@@ -39,6 +47,7 @@ ParticleFilter::ParticleFilter(FieldMap map, std::vector<DistanceSensorMount> se
     cones_.resize(sensors_.size());
     scorers_.resize(sensors_.size());
     usedSensors_.reserve(sensors_.size());
+    lastReadings_.resize(sensors_.size());
     // the walls are the first four segments, and a cone only sees the rest
     useCones_ = config_.beam.coneHalfAngleDeg > 0.0 && map_.segments().size() > 4;
     // aim each caster once, so weigh() never allocates
@@ -50,9 +59,11 @@ ParticleFilter::ParticleFilter(FieldMap map, std::vector<DistanceSensorMount> se
 
 void ParticleFilter::reset(double xIn, double yIn, double spreadIn) {
     const double weight = 1.0 / static_cast<double>(particles_.size());
+    const double scaleSpread = config_.wheelScale.spread;
     for (Particle& p : particles_) {
         p.xIn = xIn + spreadIn * rng_.gaussian();
         p.yIn = yIn + spreadIn * rng_.gaussian();
+        p.scale = scaleSpread > 0.0 ? 1.0 + scaleSpread * rng_.gaussian() : 1.0;
         p.weight = weight;
     }
     uniformWeights_ = true;
@@ -64,9 +75,11 @@ void ParticleFilter::resetUniform() {
     const double weight = 1.0 / static_cast<double>(particles_.size());
     const double width = map_.maxXIn() - map_.minXIn();
     const double height = map_.maxYIn() - map_.minYIn();
+    const double scaleSpread = config_.wheelScale.spread;
     for (Particle& p : particles_) {
         p.xIn = map_.minXIn() + rng_.uniform() * width;
         p.yIn = map_.minYIn() + rng_.uniform() * height;
+        p.scale = scaleSpread > 0.0 ? 1.0 + scaleSpread * rng_.gaussian() : 1.0;
         p.weight = weight;
     }
     uniformWeights_ = true;
@@ -76,16 +89,25 @@ void ParticleFilter::resetUniform() {
 
 void ParticleFilter::predict(double dxIn, double dyIn, double turnedDeg) {
     const MotionNoise& noise = config_.motionNoise;
-    const double sigmaIn = noise.baseIn + noise.perInch * std::hypot(dxIn, dyIn) +
-                           noise.perDegreeIn * std::fabs(turnedDeg);
+    const double travelIn = std::hypot(dxIn, dyIn);
+    const double sigmaIn =
+        noise.baseIn + noise.perInch * travelIn + noise.perDegreeIn * std::fabs(turnedDeg);
+    const double jitter = config_.wheelScale.jitterPerIn * travelIn;
     for (Particle& p : particles_) {
-        p.xIn += dxIn + sigmaIn * rng_.fastGaussian();
-        p.yIn += dyIn + sigmaIn * rng_.fastGaussian();
+        p.xIn += p.scale * dxIn + sigmaIn * rng_.fastGaussian();
+        p.yIn += p.scale * dyIn + sigmaIn * rng_.fastGaussian();
+        if (jitter > 0.0) p.scale += jitter * rng_.fastGaussian();
     }
 }
 
 bool ParticleFilter::weigh(double headingDeg, std::span<const DistanceReading> readings) {
     const std::size_t sensorCount = std::min(readings.size(), sensors_.size());
+
+    // sensor resetting places the next resample's fresh particles from these
+    lastHeadingDeg_ = headingDeg;
+    for (std::size_t s = 0; s < lastReadings_.size(); ++s) {
+        lastReadings_[s] = s < sensorCount ? readings[s] : DistanceReading{};
+    }
 
     // every particle shares the heading, so each sensor's offset, direction and scoring are worked
     // out once
@@ -223,9 +245,16 @@ bool ParticleFilter::resampleIfNeeded() {
             wholeField ? map_.minYIn() : std::max(map_.minYIn(), center.yIn - radius);
         const double maxY =
             wholeField ? map_.maxYIn() : std::min(map_.maxYIn(), center.yIn + radius);
+        // sensor resetting: placed where the readings put the robot, along each axis one fixes
+        AxisFix fixX;
+        AxisFix fixY;
+        if (config_.recovery.fromSensors) sensorFix(center, fixX, fixY);
         for (std::size_t j = kept; j < count; ++j) {
             resampled_[j].xIn = minX + rng_.uniform() * (maxX - minX);
             resampled_[j].yIn = minY + rng_.uniform() * (maxY - minY);
+            if (fixX.ok) resampled_[j].xIn = fixX.valueIn + fixX.sigmaIn * rng_.gaussian();
+            if (fixY.ok) resampled_[j].yIn = fixY.valueIn + fixY.sigmaIn * rng_.gaussian();
+            resampled_[j].scale = center.wheelScale;
         }
     }
 
@@ -237,12 +266,69 @@ bool ParticleFilter::resampleIfNeeded() {
     return true;
 }
 
+void ParticleFilter::sensorFix(const Estimate& center, AxisFix& x, AxisFix& y) const {
+    x = AxisFix{};
+    y = AxisFix{};
+    // only once the estimate has lost the robot: if two readings or more still agree with the map
+    // from it, the fit fell for something else (a reading off something the map doesn't have),
+    // and that reading would fix the robot in the wrong place
+    std::size_t agreeing = 0;
+    for (std::size_t s = 0; s < lastReadings_.size(); ++s) {
+        const DistanceReading& reading = lastReadings_[s];
+        if (!reading.valid) continue;
+        const SensorRay ray = sensorRay(center.xIn, center.yIn, lastHeadingDeg_, sensors_[s]);
+        const double expectedIn = map_.castRayIn(ray.xIn, ray.yIn, ray.dirX, ray.dirY);
+        if (std::fabs(reading.distanceIn - expectedIn) <=
+            kSensorResetAgreeSigmas * readingSigmaIn(config_.beam, reading)) {
+            ++agreeing;
+        }
+    }
+    if (agreeing > 1) return;
+
+    // per axis: the fixes' noise-weighted mean, their spread, and the total weight
+    struct Sum {
+        double value = 0.0;
+        double weight = 0.0;
+        double lo = std::numeric_limits<double>::infinity();
+        double hi = -std::numeric_limits<double>::infinity();
+    };
+    Sum sums[2];
+    const WallResetConfig steepest{.maxAngleDeg = config_.recovery.sensorMaxAngleDeg};
+    for (std::size_t s = 0; s < lastReadings_.size(); ++s) {
+        const DistanceReading& reading = lastReadings_[s];
+        if (!reading.valid) continue;
+        const WallFix fix = wallFix(map_, center.xIn, center.yIn, lastHeadingDeg_, sensors_[s],
+                                    reading.distanceIn, steepest);
+        if (!fix.ok) continue;
+        const double sigma = readingSigmaIn(config_.beam, reading);
+        const double weight = 1.0 / (sigma * sigma);
+        Sum& sum = sums[fix.axis == WallAxis::x ? 0 : 1];
+        sum.value += weight * fix.valueIn;
+        sum.weight += weight;
+        sum.lo = std::min(sum.lo, fix.valueIn);
+        sum.hi = std::max(sum.hi, fix.valueIn);
+    }
+    const RecoveryConfig& recovery = config_.recovery;
+    const auto axis = [&recovery](const Sum& sum, double centerIn, AxisFix& out) {
+        if (!(sum.weight > 0.0)) return;
+        const double value = sum.value / sum.weight;
+        if (sum.hi - sum.lo > kSensorFixAgreeIn) return;
+        if (recovery.radiusIn > 0.0 && std::fabs(value - centerIn) > recovery.radiusIn) return;
+        out = AxisFix{.ok = true,
+                      .valueIn = value,
+                      .sigmaIn = std::max(recovery.sensorMinSigmaIn, 1.0 / std::sqrt(sum.weight))};
+    };
+    axis(sums[0], center.xIn, x);
+    axis(sums[1], center.yIn, y);
+}
+
 Estimate ParticleFilter::estimate() const {
     Estimate out;
     double sumSquares = 0.0;
     for (const Particle& p : particles_) {
         out.xIn += p.weight * p.xIn;
         out.yIn += p.weight * p.yIn;
+        out.wheelScale += p.weight * p.scale;
         sumSquares += p.weight * p.weight;
     }
     for (const Particle& p : particles_) {

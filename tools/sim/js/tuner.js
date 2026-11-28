@@ -84,7 +84,8 @@
     { key: 'periodMs', label: 'Update period', min: 20, max: 100, scale: 'lin', whole: true, on: false },
   ];
 
-  const BOOLEAN_KEYS = new Set(['filter.recovery.enabled', 'correctOdometry', 'waitForSetPose']);
+  const BOOLEAN_KEYS = new Set(['filter.recovery.enabled', 'filter.recovery.fromSensors', 'correctOdometry',
+    'waitForSetPose']);
   const DEFAULT_SEEDS = [7, 11, 13, 17];
   const HOLDOUT_SEEDS = [101, 202, 303, 404];
 

@@ -77,14 +77,17 @@
       forward: axisLimits(c.forward),
       strafe: axisLimits(c.strafe),
       turn: axisLimits(c.turn),
+      maxLateralAccelInPerS2: c.maxLateralAccelInPerS2 || 0.0,
     };
   }
 
+  /** direction (TrajectorySection::direction, a tank's): 'automatic', 'forward' or 'reverse'. */
   function trajectorySection(s) {
     return {
       waypoints: s.waypoints || [],
       constraints: trajectoryConstraints(s.constraints),
       stopAtEnd: !!s.stopAtEnd,
+      direction: s.direction || 'automatic',
     };
   }
 
@@ -292,6 +295,240 @@
         };
         headingAt(keys, sIn, sample);
         result.samples.push(sample);
+      }
+    }
+    return result;
+  }
+
+  // --- sampleTankPath() (tank_path.cpp) -------------------------------------------------------
+
+  const unitAt = (deg) => ({ x: Math.sin(deg / kRadToDeg), y: Math.cos(deg / kRadToDeg) });
+
+  // the quintic Hermite through p0 and p1 with first derivatives v and second derivatives a (by u)
+  function fitAxis(p0, v0, a0, p1, v1, a1) {
+    return [
+      p0,
+      v0,
+      0.5 * a0,
+      0.5 * (20.0 * (p1 - p0) - (8.0 * v1 + 12.0 * v0) - (3.0 * a0 - a1)),
+      0.5 * (30.0 * (p0 - p1) + (14.0 * v1 + 16.0 * v0) + (3.0 * a0 - 2.0 * a1)),
+      0.5 * (12.0 * (p1 - p0) - 6.0 * (v1 + v0) - (a0 - a1)),
+    ];
+  }
+
+  function evaluateQuintic(q, u) {
+    const axis = (c) => ({
+      f: c[0] + u * (c[1] + u * (c[2] + u * (c[3] + u * (c[4] + u * c[5])))),
+      df: c[1] + u * (2.0 * c[2] + u * (3.0 * c[3] + u * (4.0 * c[4] + u * 5.0 * c[5]))),
+      ddf: 2.0 * c[2] + u * (6.0 * c[3] + u * (12.0 * c[4] + u * 20.0 * c[5])),
+      dddf: 6.0 * c[3] + u * (24.0 * c[4] + u * 60.0 * c[5]),
+    });
+    const x = axis(q.x);
+    const y = axis(q.y);
+    return { x: x.f, y: y.f, dx: x.df, dy: y.df, ddx: x.ddf, ddy: y.ddf, dddx: x.dddf, dddy: y.dddf };
+  }
+
+  /**
+   * sampleTankPath(sections, ends): samplePath()'s result for a tank, which faces along the path
+   * (backs along it where a piece is reversed). Each sample also has `reversed`.
+   */
+  function sampleTankPath(sections, ends = {}) {
+    const startTangentDeg = ends.startTangentDeg === undefined ? null : ends.startTangentDeg;
+    const movingAtEnd = !!ends.movingAtEnd;
+    const waypoints = [];
+    const segmentSection = [];
+    const stopAt = [];
+    const sectionStartWaypoint = [];
+    for (let k = 0; k < sections.length; ++k) {
+      const section = sections[k];
+      if (!section.waypoints || section.waypoints.length === 0) return pathFailure(`section ${k} has no waypoints`);
+      sectionStartWaypoint.push(waypoints.length === 0 ? 0 : waypoints.length - 1);
+      for (const waypoint of section.waypoints) {
+        if (waypoints.length > 0) segmentSection.push(k);
+        waypoints.push(waypoint);
+        stopAt.push(false);
+      }
+      if (section.stopAtEnd) stopAt[stopAt.length - 1] = true;
+    }
+    if (waypoints.length < 2) return pathFailure('a path needs at least 2 waypoints');
+    if (!hasHeading(waypoints[0])) return pathFailure('the first waypoint needs a heading (where the robot starts)');
+    const points = waypoints.map((w) => ({ x: w.xIn, y: w.yIn }));
+    const chord = [];
+    for (let j = 0; j + 1 < points.length; ++j) {
+      chord.push(Math.hypot(points[j + 1].x - points[j].x, points[j + 1].y - points[j].y));
+      if (chord[j] < kMinChordIn) return pathFailure(`waypoints ${j} and ${j + 1} are at the same spot`);
+    }
+    stopAt[0] = true;
+    stopAt[stopAt.length - 1] = true;
+
+    const pieces = [];
+    let headingDeg = waypoints[0].headingDeg;
+    let start = 0;
+    for (let end = 1; end < waypoints.length; ++end) {
+      if (!stopAt[end]) continue;
+      const piece = { segments: [], firstWaypoint: start, reversed: false };
+
+      // which end leads: the sections' own say, or else the one facing the first point
+      let chosen = null;
+      let chosenIndex = 0;
+      for (let j = start; j < end; ++j) {
+        const direction = sections[segmentSection[j]].direction || 'automatic';
+        if (direction === 'automatic') continue;
+        if (chosen !== null && direction !== chosen) {
+          return pathFailure(`sections ${chosenIndex} and ${segmentSection[j]} lead with different ends without a ` +
+            'stop between them: give the first stopAtEnd');
+        }
+        chosen = direction;
+        chosenIndex = segmentSection[j];
+      }
+      const movingStart = start === 0 && startTangentDeg !== null;
+      let reversed = false;
+      if (movingStart) {
+        reversed = Math.cos((startTangentDeg - headingDeg) / kRadToDeg) < 0.0;
+        if (chosen !== null && (chosen === 'reverse') !== reversed) {
+          return pathFailure(`section ${chosenIndex} can't change ends while the robot is still moving: end the ` +
+            'trajectory it carries on from at rest');
+        }
+      } else if (chosen !== null) {
+        reversed = chosen === 'reverse';
+      } else {
+        const ahead = unitAt(headingDeg);
+        reversed = (points[start + 1].x - points[start].x) * ahead.x + (points[start + 1].y - points[start].y) * ahead.y < 0.0;
+      }
+      piece.reversed = reversed;
+      const backDeg = reversed ? 180.0 : 0.0;
+
+      const tangent = new Array(end - start + 1);
+      tangent[0] = unitAt(headingDeg + backDeg);
+      for (let i = start + 1; i <= end; ++i) {
+        if (hasHeading(waypoints[i])) {
+          tangent[i - start] = unitAt(waypoints[i].headingDeg + backDeg);
+        } else if (i < end) {
+          const before = chord[i - 1];
+          const after = chord[i];
+          const wb = after / (before + after);
+          const wa = before / (before + after);
+          const sx = wb * ((points[i].x - points[i - 1].x) / before) + wa * ((points[i + 1].x - points[i].x) / after);
+          const sy = wb * ((points[i].y - points[i - 1].y) / before) + wa * ((points[i + 1].y - points[i].y) / after);
+          const size = Math.hypot(sx, sy);
+          tangent[i - start] = size > 1e-12 ? { x: sx / size, y: sy / size }
+            : { x: (points[i + 1].x - points[i].x) / chord[i], y: (points[i + 1].y - points[i].y) / chord[i] };
+        } else {
+          const cx = (points[i].x - points[i - 1].x) / chord[i - 1];
+          const cy = (points[i].y - points[i - 1].y) / chord[i - 1];
+          const previous = tangent[i - 1 - start];
+          const d = 2.0 * (cx * previous.x + cy * previous.y);
+          tangent[i - start] = { x: d * cx - previous.x, y: d * cy - previous.y };
+        }
+      }
+
+      const second = new Array(end - start + 1).fill(null).map(() => ({ x: 0.0, y: 0.0 }));
+      for (let i = start + 1; i < end; ++i) {
+        const before = chord[i - 1];
+        const after = chord[i];
+        const t0 = tangent[i - 1 - start];
+        const t1 = tangent[i - start];
+        const t2 = tangent[i + 1 - start];
+        const left = (axis) => (-6.0 * (points[i][axis] - points[i - 1][axis]) + 2.0 * before * t0[axis] +
+          4.0 * before * t1[axis]) / (before * before);
+        const right = (axis) => (6.0 * (points[i + 1][axis] - points[i][axis]) - 4.0 * after * t1[axis] -
+          2.0 * after * t2[axis]) / (after * after);
+        const wl = after / (before + after);
+        const wr = before / (before + after);
+        second[i - start] = { x: wl * left('x') + wr * right('x'), y: wl * left('y') + wr * right('y') };
+      }
+
+      for (let i = start; i < end; ++i) {
+        const h = chord[i];
+        const t0 = tangent[i - start];
+        const t1 = tangent[i + 1 - start];
+        const a0 = second[i - start];
+        const a1 = second[i + 1 - start];
+        piece.segments.push({
+          x: fitAxis(points[i].x, h * t0.x, h * h * a0.x, points[i + 1].x, h * t1.x, h * h * a1.x),
+          y: fitAxis(points[i].y, h * t0.y, h * h * a0.y, points[i + 1].y, h * t1.y, h * h * a1.y),
+        });
+      }
+      const last = tangent[tangent.length - 1];
+      const endDeg = Math.atan2(last.x, last.y) * kRadToDeg - backDeg;
+      headingDeg += L.wrapDegrees180(endDeg - headingDeg);
+      pieces.push(piece);
+      start = end;
+    }
+
+    const tables = [];
+    const waypointS = new Array(waypoints.length).fill(0.0);
+    let pathS = 0.0;
+    for (const piece of pieces) {
+      const table = { u: [0.0], s: [pathS], segment: [0] };
+      for (let i = 0; i < piece.segments.length; ++i) {
+        const h = chord[piece.firstWaypoint + i];
+        const steps = Math.max(8, Math.ceil(h / kArcStepIn));
+        let last = evaluateQuintic(piece.segments[i], 0.0);
+        for (let k = 1; k <= steps; ++k) {
+          const u = k === steps ? 1.0 : k / steps;
+          const point = evaluateQuintic(piece.segments[i], u);
+          pathS += Math.hypot(point.x - last.x, point.y - last.y);
+          last = point;
+          table.u.push(u);
+          table.s.push(pathS);
+          table.segment.push(i);
+        }
+        waypointS[piece.firstWaypoint + i + 1] = pathS;
+      }
+      tables.push(table);
+    }
+
+    const result = { ok: true, error: '', samples: [], lengthIn: pathS, sectionStartIn: [], waypointIn: waypointS };
+    for (const waypoint of sectionStartWaypoint) result.sectionStartIn.push(waypointS[waypoint]);
+    let previousHeading = waypoints[0].headingDeg;
+    for (let p = 0; p < pieces.length; ++p) {
+      const piece = pieces[p];
+      const table = tables[p];
+      const s0 = table.s[0];
+      const span = table.s[table.s.length - 1] - s0;
+      const count = Math.max(1, Math.ceil(span / kTrajectorySampleSpacingIn - 1e-9));
+      let fine = 1;
+      for (let k = 0; k <= count; ++k) {
+        const sIn = k === count ? table.s[table.s.length - 1] : s0 + span * k / count;
+        while (fine + 1 < table.s.length && table.s[fine] < sIn) ++fine;
+        const ds = table.s[fine] - table.s[fine - 1];
+        const f = ds > 0.0 ? Math.min(1.0, Math.max(0.0, (sIn - table.s[fine - 1]) / ds)) : 0.0;
+        // a fine step that starts a segment starts at u = 0, not the last segment's 1
+        const segment = table.segment[fine];
+        const u0 = table.segment[fine - 1] === segment ? table.u[fine - 1] : 0.0;
+        const u = u0 + f * (table.u[fine] - u0);
+        const point = evaluateQuintic(piece.segments[segment], u);
+        const speed = Math.hypot(point.dx, point.dy);
+        let curvature = 0.0;
+        let headingAccel = 0.0;
+        if (speed > 1e-9) {
+          const turning = point.dy * point.ddx - point.dx * point.ddy;
+          const along = point.dx * point.ddx + point.dy * point.ddy;
+          const speed3 = speed * speed * speed;
+          const dTurning = point.dy * point.dddx - point.dx * point.dddy;
+          curvature = turning / speed3;
+          const dCurvature = dTurning / speed3 - 3.0 * turning * along / (speed3 * speed * speed);
+          headingAccel = dCurvature / speed * kRadToDeg;
+        }
+        const tangentDeg = Math.atan2(point.dx, point.dy) * kRadToDeg;
+        const raw = tangentDeg + (piece.reversed ? 180.0 : 0.0);
+        const heading = previousHeading + L.wrapDegrees180(raw - previousHeading);
+        previousHeading = heading;
+        result.samples.push({
+          sIn,
+          xIn: point.x,
+          yIn: point.y,
+          tangentDeg,
+          curvatureRadPerIn: curvature,
+          headingDeg: heading,
+          headingRateDegPerIn: curvature * kRadToDeg,
+          headingAccelDegPerIn2: headingAccel,
+          section: segmentSection[piece.firstWaypoint + segment],
+          stop: (k === 0 && !(p === 0 && startTangentDeg !== null)) ||
+            (k === count && !(p + 1 === pieces.length && movingAtEnd)),
+          reversed: piece.reversed,
+        });
       }
     }
     return result;
@@ -534,25 +771,42 @@
    * endSpeedInPerS }.
    */
   function generateTrajectory(a, b, c) {
-    let sections;
-    let models;
-    let options = {};
-    const isSections = a.length === 0 || (a[0] && Array.isArray(a[0].waypoints));
-    if (!isSections) {
-      sections = [trajectorySection({ waypoints: a, constraints: b })];
-      models = c;
-    } else {
-      sections = a.map(trajectorySection);
-      models = b;
-      options = c || {};
-    }
+    const args = planArguments(a, b, c);
     const names = { forward: 'Fwd', strafe: 'Strafe', turn: 'Turn' };
     for (const axis of AXES) {
-      if (!modelValid(models[axis])) {
+      if (!modelValid(args.models[axis])) {
         return failure(`the ${names[axis]} model isn't measured (kV and kA must be above 0): run Auto-Tune`);
       }
     }
+    return plan(args.sections, args.models, args.options, false);
+  }
 
+  /**
+   * generateTankTrajectory(sections, models, options), or (waypoints, constraints, models): the
+   * TankAxisModels generateTrajectory(). models: { forward, turn }; a strafe model is ignored.
+   */
+  function generateTankTrajectory(a, b, c) {
+    const args = planArguments(a, b, c);
+    const names = { forward: 'Fwd', turn: 'Turn' };
+    for (const axis of ['forward', 'turn']) {
+      if (!args.models[axis] || !modelValid(args.models[axis])) {
+        return failure(`the ${names[axis]} model isn't measured (kV and kA must be above 0): run Auto-Tune`);
+      }
+    }
+    const models = { forward: args.models.forward, strafe: { kS: 0, kV: 0, kA: 0 }, turn: args.models.turn };
+    return plan(args.sections, models, args.options, true);
+  }
+
+  function planArguments(a, b, c) {
+    const isSections = a.length === 0 || (a[0] && Array.isArray(a[0].waypoints));
+    if (!isSections) {
+      return { sections: [trajectorySection({ waypoints: a, constraints: b })], models: c, options: {} };
+    }
+    return { sections: a.map(trajectorySection), models: b, options: c || {} };
+  }
+
+  // generateTrajectory()'s planner, for either chassis (trajectory_generator.cpp's plan())
+  function plan(sections, models, options, tank) {
     const ends = { startTangentDeg: null, movingAtEnd: options.endSpeedInPerS > 0.0 };
     const endSpeedInPerS = options.endSpeedInPerS || 0.0;
     let startSpeed = 0.0;
@@ -567,7 +821,7 @@
       if (startSpeed > 0.0) ends.startTangentDeg = directionOfTravelDeg(end);
     }
 
-    const path = samplePath(sections, ends);
+    const path = tank ? sampleTankPath(sections, ends) : samplePath(sections, ends);
     if (!path.ok) return failure(path.error);
     const samples = path.samples;
     const n = samples.length;
@@ -579,6 +833,13 @@
       const dphi = sample.curvatureRadPerIn - sample.headingRateDegPerIn * kDegToRad;
       const g = [Math.cos(phi), Math.sin(phi), sample.headingRateDegPerIn];
       const h = [-Math.sin(phi) * dphi, Math.cos(phi) * dphi, sample.headingAccelDegPerIn2];
+      if (tank) {
+        // facing along the path, or straight back along it: no strafe, exactly
+        g[0] = sample.reversed ? -1.0 : 1.0;
+        g[1] = 0.0;
+        h[0] = 0.0;
+        h[1] = 0.0;
+      }
       const friction = frictionVolts(models, { forward: g[0], strafe: g[1], turn: g[2] });
       const point = {
         g, h,
@@ -614,6 +875,10 @@
           const top = limit > 0.0 ? limit : modelMaxVelocity(models[AXES[i]], point.budgetVolts);
           upper = Math.min(upper, top / Math.abs(point.g[i]));
         }
+        // centripetal acceleration: speed squared times curvature
+        const lateral = constraints.maxLateralAccelInPerS2 || 0.0;
+        const curvature = Math.abs(samples[k].curvatureRadPerIn);
+        if (lateral > 0.0 && curvature > kTiny) upper = Math.min(upper, Math.sqrt(lateral / curvature));
       }
       if (accelRange(point, models, upper).ok) {
         cap[k] = upper;
@@ -807,6 +1072,58 @@
       Math.abs(b.speedInPerS - a.speedInPerS) <= kJoinSpeedInPerS;
   }
 
+  // --- tank_tracking.cpp: the tank's feedback laws ---------------------------------------------
+  // (TankTrajectoryFollower itself is in robot.js)
+
+  /** TankTrackingConfig's defaults: feedback 'ramsete' or 'ltvUnicycle'. */
+  function tankTrackingConfig(c = {}) {
+    return Object.assign({
+      feedback: 'ramsete',
+      ramseteB: 20.0 / (39.37 * 39.37),
+      ramseteZeta: 0.7,
+      ltvMaxForwardErrorIn: 2.46,
+      ltvMaxLateralErrorIn: 2.46,
+      ltvMaxHeadingErrorDeg: 114.6,
+      ltvMaxSpeedCorrectionInPerS: 39.37,
+      ltvMaxTurnCorrectionDegPerS: 114.6,
+      forwardVelocityKP: 0.1,
+      turnVelocityKP: 0.01,
+    }, c);
+  }
+
+  const sinc = (x) => (Math.abs(x) < 1e-9 ? 1.0 - x * x / 6.0 : Math.sin(x) / x);
+  const ratio = (a, b) => (b > 0.0 ? a / b : 0.0);
+
+  /** ramseteCommand(reference, errors, b, zeta): { forwardInPerS, turnDegPerS }. */
+  function ramseteCommand(reference, errors, b, zeta) {
+    const vr = reference.forwardInPerS;
+    const wr = reference.omegaDegPerS * kDegToRad;
+    const eh = errors.headingDeg * kDegToRad;
+    const k = 2.0 * zeta * Math.sqrt(wr * wr + b * vr * vr);
+    const v = vr * Math.cos(eh) + k * errors.forwardIn;
+    const w = wr + k * eh + b * vr * sinc(eh) * errors.strafeIn;
+    return { forwardInPerS: v, turnDegPerS: w / kDegToRad };
+  }
+
+  /** ltvUnicycleCommand(reference, errors, config): the closed-form continuous LTV gains. */
+  function ltvUnicycleCommand(reference, errors, config) {
+    const vr = reference.forwardInPerS;
+    const maxTurn = config.ltvMaxTurnCorrectionDegPerS * kDegToRad;
+    const kx = ratio(config.ltvMaxSpeedCorrectionInPerS, config.ltvMaxForwardErrorIn);
+    const lateral = ratio(maxTurn, config.ltvMaxLateralErrorIn);
+    const ky = vr > 0.0 ? lateral : (vr < 0.0 ? -lateral : 0.0);
+    const heading = ratio(maxTurn, config.ltvMaxHeadingErrorDeg * kDegToRad);
+    const kh = Math.sqrt(heading * heading + 2.0 * Math.abs(vr) * lateral);
+    const v = vr + kx * errors.forwardIn;
+    const w = reference.omegaDegPerS * kDegToRad + ky * errors.strafeIn + kh * errors.headingDeg * kDegToRad;
+    return { forwardInPerS: v, turnDegPerS: w / kDegToRad };
+  }
+
+  function unicycleCommand(reference, errors, config) {
+    if (config.feedback === 'ltvUnicycle') return ltvUnicycleCommand(reference, errors, config);
+    return ramseteCommand(reference, errors, config.ramseteB, config.ramseteZeta);
+  }
+
   // --- motion::DirectedTurn (src/sapphirelib/motion/turn_math.cpp) ---
 
   /**
@@ -850,6 +1167,12 @@
     advanceTrajectoryClock,
     atRest,
     samplePath,
+    sampleTankPath,
+    generateTankTrajectory,
+    tankTrackingConfig,
+    ramseteCommand,
+    ltvUnicycleCommand,
+    unicycleCommand,
     frictionVolts,
     holonomicFeedforward,
     rotateAxisMotion,

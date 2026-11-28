@@ -21,6 +21,11 @@ struct Particle {
     double yIn = 0.0;
     /** how much this guess counts, 0 to 1. All the weights add up to 1 */
     double weight = 0.0;
+    /**
+     * how far this guess has the robot really go for every inch odometry measures: its tracking
+     * wheels' scale error, as this guess has it (see WheelScaleConfig). 1 for none
+     */
+    double scale = 1.0;
 };
 
 /**
@@ -76,6 +81,50 @@ struct RecoveryConfig {
 
     /** the most particles replaced in one resample, as a fraction, 0 to 1 */
     double maxFraction = 0.1;
+
+    /**
+     * sensor resetting (Lenser and Veloso, 2000): place fresh particles where the readings put the
+     * robot, instead of anywhere within radiusIn. Each reading that meets a perimeter wall within
+     * sensorMaxAngleDeg of square fixes x or y, and the fixes along an axis are averaged by their
+     * noise; an axis no reading fixes, or whose fixes disagree by more than 3in, or land further
+     * than radiusIn away, is spread as before. Only once the estimate has lost the robot (at most
+     * one reading within 1.5 sigmas of what the map says from it): a reading off something the map
+     * doesn't have also drops the fit, but the other readings still agree, and it would fix the
+     * robot in the wrong place. In the simulator a 7in bump is back within an inch in 0.7s, from
+     * 1.1s. False by default (LocalizerConfig turns it on)
+     */
+    bool fromSensors = false;
+
+    /** sensor resetting: the most a reading's beam may meet the wall off square, in degrees */
+    double sensorMaxAngleDeg = 30.0;
+
+    /**
+     * sensor resetting: the least spread the fresh particles get about a fix, in inches (1 standard
+     * deviation), so a fix that's off by a heading error isn't trusted to the tenth
+     */
+    double sensorMinSigmaIn = 1.0;
+};
+
+/**
+ * @brief Particles that each carry their own guess at the tracking wheels' scale error
+ *
+ * Worn or slipping tracking wheels measure every move a little long or short, the same way every
+ * time. A particle moves by odometry's travel times its own scale (Particle::scale), so the ones
+ * whose scale matches the wheels' keep up with the robot and outweigh the rest: the cloud learns
+ * the error, and drifts less between readings. In the simulator, with 3% worn wheels, the error
+ * along a tour averages a third less. Both 0 (the default) is a plain cloud (LocalizerConfig turns
+ * it on)
+ */
+struct WheelScaleConfig {
+    /** how far the particles' scales spread from 1 when placed, as a fraction (1 standard
+     * deviation) */
+    double spread = 0.0;
+
+    /**
+     * how far each particle's scale wanders per inch traveled, as a fraction (1 standard
+     * deviation): keeps copies of one particle from all carrying the same scale
+     */
+    double jitterPerIn = 0.0;
 };
 
 /**
@@ -99,6 +148,9 @@ struct ParticleFilterConfig {
 
     /** recovering from a bad estimate */
     RecoveryConfig recovery;
+
+    /** the tracking wheels' scale error, per particle */
+    WheelScaleConfig wheelScale;
 
     /** random seed. The same seed and inputs give the same particles every time */
     std::uint32_t seed = 1;
@@ -125,6 +177,8 @@ struct Estimate {
      * 1 when a single one has all the weight
      */
     double effectiveParticles = 0.0;
+    /** weighted mean of the particles' scales (Particle::scale): the wheels' error as learned */
+    double wheelScale = 0.0;
 };
 
 /**
@@ -234,9 +288,11 @@ public:
     void resetUniform();
 
     /**
-     * @brief Move every particle by one odometry step, plus noise
+     * @brief Move every particle by one odometry step, times its own scale (Particle::scale), plus
+     * noise
      *
      * The noise comes from Rng::fastGaussian(), a lookup table, since this draws two per particle
+     * (and a third with WheelScaleConfig::jitterPerIn)
      *
      * @param dxIn how far odometry moved in x since the last predict(), in inches
      * @param dyIn how far odometry moved in y, in inches
@@ -361,6 +417,19 @@ private:
     bool useCones_ = false;
     std::vector<ReadingScorer> scorers_;
     std::vector<std::size_t> usedSensors_;
+
+    // the last weigh()'s heading and readings, which sensor resetting places fresh particles from
+    double lastHeadingDeg_ = 0.0;
+    std::vector<DistanceReading> lastReadings_;
+
+    // one axis's fix for sensor resetting
+    struct AxisFix {
+        bool ok = false;
+        double valueIn = 0.0;
+        double sigmaIn = 0.0;
+    };
+    // sensor resetting: where the last readings put the robot, from near center
+    void sensorFix(const Estimate& center, AxisFix& x, AxisFix& y) const;
 
     // recovery's running averages of how well particles explain one reading, and the latest
     double latestFit_ = 0.0;

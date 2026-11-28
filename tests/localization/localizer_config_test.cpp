@@ -81,9 +81,26 @@ void testSwitches() {
     assert(config.minAgreeingSensors == 3);
 }
 
+void testCorrectionRate() {
+    // tools/sim/test/mcl.test.js checks the same
+    const LocalizerConfig config;
+    assert(std::fabs(correctionRateInPerS(config, 0.0) - 4.0) < 1e-12);
+    assert(std::fabs(correctionRateInPerS(config, 2.0) - 8.0) < 1e-12);
+    assert(std::fabs(correctionRateInPerS(config, 10.0) - 18.0) < 1e-12);
+    LocalizerConfig fixed;
+    fixed.correctionTimeS = 0.0;
+    assert(std::fabs(correctionRateInPerS(fixed, 0.1) - 18.0) < 1e-12);
+    // the localizer's filter turns on what a bare one leaves off
+    assert(config.filter.recovery.fromSensors);
+    assert(std::fabs(config.filter.wheelScale.spread - 0.02) < 1e-12);
+    assert(!ParticleFilterConfig{}.recovery.fromSensors);
+    assert(ParticleFilterConfig{}.wheelScale.spread == 0.0);
+}
+
 } // namespace
 
 int main() {
+    testCorrectionRate();
     testEveryKeyRoundTrips();
     testDefaultsAreInRange();
     testRefusals();

@@ -16,9 +16,10 @@ const R = require('../js/robot.js');
 const T = require('../js/trajectory.js');
 const { ROUTINES, TOUR_CHAIN, planBranch } = require('../js/routines.js');
 
-// The world is the robot's tank by default (world.js's settings.drive). followTrajectory() and
-// strafing are holonomic only until the tank's trajectory follower lands, so their tests run on the
-// holonomic drive: on a tank they'd abort, and a robot that never moves passes "stays on the line"
+// The world is the robot's tank by default (world.js's settings.drive). Strafing is holonomic only,
+// and these trajectory tests were written for the holonomic drive's chains (tank_trajectory.test.js
+// has the tank's), so they run on it: on a tank a strafe aborts, and a robot that never moves
+// passes "stays on the line"
 const HOLONOMIC = (o) => { o.world.drive = 'holonomic'; };
 
 function runRoutine(routine, tweak = () => {}, during = () => {}) {
@@ -41,12 +42,11 @@ function runRoutine(routine, tweak = () => {}, during = () => {}) {
 }
 
 test('every routine finishes within an inch, and MCL is closer on average than odometry alone', () => {
-  // On each chassis. The tank's error swings wider through a routine (0.3 to 1.3in round a lap:
-  // up in each corner's turn, down along each side), since it turns while it drives and a beam
-  // read mid-turn is stale (see the worn wheels test below), so where a routine happens to stop
-  // decides more of its end: 1.25in for it, until the MCL tank work brings it to the inch. The
-  // trajectory routines run on the holonomic drive whichever is picked (their world says so)
-  const bars = { holonomic: 1.0, tank: 1.25 };
+  // On each chassis, to the same inch since the MCL tank work (it was 1.25in for the tank: a tank
+  // turns while it drives, and reads walls at a slant, where the IMU's heading error shows; see the
+  // worn wheels test below). The holonomic trajectory routines run on the holonomic drive whichever
+  // is picked (their world says so)
+  const bars = { holonomic: 1.0, tank: 1.0 };
   for (const drive of ['holonomic', 'tank']) {
     // the ones that turn the localizer off themselves (Triple Pin) have their own tests below
     for (const routine of ROUTINES.filter((r) => r.correctsWithMcl !== false)) {
@@ -63,12 +63,14 @@ test('every routine finishes within an inch, and MCL is closer on average than o
 });
 
 test('worn tracking wheels: odometry drifts, MCL holds', () => {
-  // The tank's worst moment is higher than the holonomic drive's: it turns while it drives (46% of
-  // its beam readings come at over 30 deg/s, against 9% for the holonomic drive's routines, which
-  // hold their heading), and a reading taken mid-turn is stale by tens of milliseconds the
-  // localizer only compensates along the beam. At the same turn rate both read alike. The MCL tank
-  // work (the tank plan's localization step) is meant to bring it under the holonomic bar.
-  const bars = { holonomic: 2.5, tank: 3.25 };
+  // The tank used to be worse here (3.25in): it faces where it drives, so it reads walls at a
+  // slant, where a heading error moves a reading by its range times tan(slant) per radian, and the
+  // IMU's drift (3 deg/min here) and scale error showed; mid-turn, a reading's timing does the
+  // same. The MCL tank work widens such readings' noise by it (LocalizerConfig::headingSigmaDeg,
+  // turnJitterMs), learns the wheels' scale (WheelScaleConfig), and reads every 30ms: the
+  // holonomic drive's bar now. Over ten seeds the tank's worst averages 2.2in (at most 2.8), from
+  // 2.8 (at most 3.6)
+  const bars = { holonomic: 2.5, tank: 2.5 };
   for (const drive of ['holonomic', 'tank']) {
     const worn = (o) => {
       o.world.drive = drive;
@@ -103,10 +105,13 @@ test('no corrections before setPose(), unless waitForSetPose is off', () => {
     const options = SIM.defaultOptions();
     options.localizer = { waitForSetPose: wait };
     const sim = new SIM.Simulation(options);
-    // like the robot at initialize(): really at (-48, -60), odometry says (0, 0), no setPose()
+    // no setPose(), but odometry a couple of inches from the truth: a robot whose Odometry was
+    // built with its field pose, which is what waitForSetPose false is for. (From (0, 0), 77in
+    // off, the estimate never finds the robot either way: it only ever "corrected" by chance,
+    // somewhere wrong)
     sim.reset({ xIn: -48, yIn: -60, headingDeg: 0 });
     sim.robot.odometry.poseGeneration = 0;
-    sim.robot.odometry.state.raw = { xIn: 0, yIn: 0, headingDeg: 0 };
+    sim.robot.odometry.state.raw = { xIn: -46.5, yIn: -61, headingDeg: 0 };
     sim.robot.localizer.started = false;
     let corrected = false;
     for (let i = 0; i < 2000; ++i) {

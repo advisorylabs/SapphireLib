@@ -34,7 +34,7 @@
     return {
       world: W.defaultSettings(),
       localizer: {},
-      localizerPeriodMs: 50,
+      localizerPeriodMs: 30,
       correctOdometry: true,
       useAutoTune: true,
       // which of the world's elements the localizer's map includes

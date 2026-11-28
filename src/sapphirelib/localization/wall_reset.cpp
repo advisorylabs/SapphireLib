@@ -1,5 +1,6 @@
 #include "sapphirelib/localization/wall_reset.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -10,6 +11,9 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 // a beam this close to parallel with a pair of walls never reaches them
 constexpr double kParallel = 1e-9;
+
+// headingBlurIn()'s cap on tan(incidence): 3 is 72 degrees off square
+constexpr double kMaxBlurTangent = 3.0;
 
 // how far along a beam, from position p moving at dir per inch, until it reaches the wall at lo
 // or hi it's heading for: infinity if it runs parallel to them
@@ -61,6 +65,24 @@ WallFix wallFix(const FieldMap& map, double xIn, double yIn, double headingDeg,
                    .axis = xWall ? WallAxis::x : WallAxis::y,
                    .valueIn = (xWall ? xIn : yIn) + shiftIn,
                    .shiftIn = shiftIn};
+}
+
+double headingBlurIn(const FieldMap& map, double xIn, double yIn, double beamHeadingDeg,
+                     const DistanceSensorMount& mount, double rangeIn, double headingSigmaDeg,
+                     double turnRateDegPerS, double jitterMs) {
+    const SensorRay ray = sensorRay(xIn, yIn, beamHeadingDeg, mount);
+    const int wall = map.wallHit(ray.xIn, ray.yIn, ray.dirX, ray.dirY);
+    if (wall < 0) return 0.0;
+    // the beam's cosine with the wall's normal: the left and right walls face along x
+    const double across = wall == 1 || wall == 3 ? std::fabs(ray.dirX) : std::fabs(ray.dirY);
+    const double tangent =
+        across > kParallel
+            ? std::min(std::sqrt(std::max(0.0, 1.0 - across * across)) / across, kMaxBlurTangent)
+            : kMaxBlurTangent;
+    const double headingRad = std::max(headingSigmaDeg, 0.0) * kPi / 180.0;
+    const double turnRad =
+        std::fabs(turnRateDegPerS) * kPi / 180.0 * std::max(jitterMs, 0.0) / 1000.0;
+    return rangeIn * tangent * std::hypot(headingRad, turnRad);
 }
 
 } // namespace sapphirelib::localization

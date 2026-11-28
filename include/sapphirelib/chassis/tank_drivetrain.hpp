@@ -11,9 +11,13 @@
 #include "sapphirelib/control/pid.hpp"
 #include "sapphirelib/motion/boomerang_math.hpp"
 #include "sapphirelib/motion/exit_tracker.hpp"
+#include "sapphirelib/motion/holonomic_tracking.hpp"
 #include "sapphirelib/motion/motion_config.hpp"
 #include "sapphirelib/motion/path.hpp"
+#include "sapphirelib/motion/tank_tracking.hpp"
 #include "sapphirelib/motion/target_approach.hpp"
+#include "sapphirelib/motion/trajectory.hpp"
+#include "sapphirelib/motion/trajectory_config.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
 #include "sapphirelib/odom/odometry.hpp"
 #include "sapphirelib/sensors/imu.hpp"
@@ -28,7 +32,7 @@ namespace sapphirelib::chassis {
  * passes three ports a side
  *
  * The measured axis models (setAxisModels(), from Auto-Tune or TUNE.CFG) add velocity sticks
- * (setDriverInputMode()) and approach()
+ * (setDriverInputMode()), approach() and followTrajectory()
  *
  * Every blocking motion returns a motion::MotionResult and logs a motion start/end event to the
  * running telemetry::Logger, if there is one
@@ -398,6 +402,78 @@ public:
                                   motion::ApproachRefiner refine = {});
 
     /**
+     * @brief Follow a planned trajectory (the TankAxisModels motion::generateTrajectory())
+     *
+     * Drives the plan's feedforward from the axis models plus the feedback law's correction
+     * (setTrajectoryTracking(): RAMSETE by default, or the LTV unicycle law), so it turns back
+     * onto the path when knocked off it. While the robot is more than config.maxLagIn behind, the
+     * plan waits for it. At the end it holds the last point with drivePID() along its heading and
+     * turnPID() on the heading, until both settle or config.overtimeMs past the plan's duration.
+     * What's left to the side of the point can't be driven out, so it doesn't hold up the settle;
+     * it's in finalError. Start it from the trajectory's first point (see Odometry::setPose())
+     *
+     * Chains carry on (TrajectoryFollowConfig::next) and hand off (until) as on
+     * HolonomicDrivetrain::followTrajectory()
+     *
+     * @note needs the axis models (setAxisModels()). The trajectory must outlive the motion. Like
+     * every motion, it ends (interrupted) if the competition mode changes under it
+     *
+     * @param trajectory the plan
+     * @param odometry where to read the pose and velocity from
+     * @param config thresholds, overtime, maxLagIn and the chain
+     * @return motion::MotionResult how the motion ended. finalError is the distance to the last
+     * point. Aborted for an empty trajectory or unmeasured axis models
+     */
+    motion::MotionResult followTrajectory(const motion::Trajectory& trajectory,
+                                          const odom::Odometry& odometry,
+                                          motion::TrajectoryFollowConfig config = {});
+
+    /**
+     * @brief Follow a planned trajectory, using the odometry from setOdometry()
+     *
+     * @return motion::MotionResult how the motion ended. Aborted if no odometry was set
+     *
+     * @b Example
+     * @code {.cpp}
+     * static const auto out =
+     *     sapphirelib::motion::generateTrajectory(kOut, drivetrain().axisModels());
+     * if (!out.ok) return; // the terminal and SD log say why
+     * odometry().setPose({.xIn = 0, .yIn = 0, .headingDeg = 0});
+     * drivetrain().followTrajectory(out.trajectory);
+     * @endcode
+     */
+    motion::MotionResult followTrajectory(const motion::Trajectory& trajectory,
+                                          motion::TrajectoryFollowConfig config = {});
+
+    /**
+     * @brief Get how far along the trajectory being followed is. Safe to call from any task; see
+     * HolonomicDrivetrain::trajectoryProgress()
+     */
+    motion::TrajectoryProgress trajectoryProgress() const;
+
+    /**
+     * @brief Attach an observer that receives every trajectory and every tick of following it
+     *
+     * @note not synchronized: attach it before any motion runs
+     *
+     * @param observer the observer. nullptr detaches
+     */
+    void setTrajectoryObserver(motion::TrajectoryObserver* observer);
+
+    /**
+     * @brief Set followTrajectory()'s feedback law and its gains. Safe to call from any task; a
+     * motion reads it as it starts
+     *
+     * @param tracking the law and gains
+     */
+    void setTrajectoryTracking(motion::TankTrackingConfig tracking);
+
+    /**
+     * @brief Get followTrajectory()'s feedback law and its gains
+     */
+    motion::TankTrackingConfig trajectoryTracking() const;
+
+    /**
      * @brief Stop the drivetrain
      *
      * @param mode brake mode to stop with. brake by default
@@ -447,6 +523,22 @@ private:
 
     std::atomic<DriverInputMode> driverInputMode_{DriverInputMode::voltage};
     mutable pros::MutexVar<TankAxisModels> axisModels_;
+    mutable pros::MutexVar<motion::TankTrackingConfig> trajectoryTracking_;
+
+    // see setTrajectoryObserver()
+    motion::TrajectoryObserver* trajectoryObserver_ = nullptr;
+
+    // see trajectoryProgress(). Atomics for the same reason as the applied volts below
+    std::atomic<bool> progressRunning_{false};
+    std::atomic<std::size_t> progressSection_{0};
+    std::atomic<double> progressDistanceIn_{0.0};
+    std::atomic<double> progressTimeS_{0.0};
+    std::atomic<bool> progressPaused_{false};
+    std::atomic<std::size_t> progressPiece_{0};
+    std::atomic<std::uint32_t> progressMotion_{0};
+
+    // publish the follower's progress for trajectoryProgress()
+    void publishProgress(const motion::TrajectoryProgress& progress);
 
     // see setOdometry()
     const odom::Odometry* odometry_ = nullptr;

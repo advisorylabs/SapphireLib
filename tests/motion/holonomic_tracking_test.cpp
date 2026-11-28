@@ -13,7 +13,8 @@
 //       src/sapphirelib/motion/holonomic_tracking.cpp \
 //       src/sapphirelib/motion/holonomic_feedforward.cpp \
 //       src/sapphirelib/motion/trajectory_generator.cpp src/sapphirelib/motion/trajectory.cpp \
-//       src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/pure_pursuit_math.cpp \
+//       src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/tank_path.cpp \
+//       src/sapphirelib/motion/pure_pursuit_math.cpp \
 //       src/sapphirelib/motion/path.cpp src/sapphirelib/motion/exit_tracker.cpp \
 //       src/sapphirelib/control/pid.cpp src/sapphirelib/control/feedforward.cpp \
 //       src/sapphirelib/tuning/gain_design.cpp src/sapphirelib/util/angle.cpp \

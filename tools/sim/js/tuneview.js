@@ -561,12 +561,13 @@
 
   /**
    * The open TUNE.CFG's axis models, as { forward, strafe, turn }, for the Paths tab to plan
-   * with the robot's own; null unless it has all three.
+   * with the robot's own; null unless it has forward and turn. A tank's has no strafe model: it
+   * comes back unmeasured (all 0), which a holonomic plan turns down.
    */
   function profileModels() {
     const m = state.profile.models;
-    if (!m.fwd || !m.strafe || !m.turn) return null;
-    return { forward: { ...m.fwd }, strafe: { ...m.strafe }, turn: { ...m.turn } };
+    if (!m.fwd || !m.turn) return null;
+    return { forward: { ...m.fwd }, strafe: m.strafe ? { ...m.strafe } : { kS: 0, kV: 0, kA: 0 }, turn: { ...m.turn } };
   }
 
   root.SIM.tuneview = { build, drawHistory, profileModels };

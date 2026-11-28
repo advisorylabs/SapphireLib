@@ -334,21 +334,39 @@ test('on a tank, drive() turns back onto its heading after a knock', () => {
   assert.ok(headingOff(sim.world.truth.headingDeg, 0) < 1.5, `ended facing ${sim.world.truth.headingDeg.toFixed(2)}`);
 });
 
-test('on a tank, strafe() and the trajectory calls say so and leave the robot where it is', () => {
+test('on a tank, strafe() says so and leaves the robot where it is', () => {
   const results = {};
   const sim = run(START, function* (a) {
     a.setPose(0, -40, 0);
     results.strafe = yield* a.strafe(12);
-    const leg = [{ waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -20 }] }];
-    results.planned = a.planTrajectory(leg);
-    results.followed = yield* a.followTrajectory(leg);
   });
   assert.equal(results.strafe.reason, 'aborted');
-  assert.equal(results.planned, false);
-  assert.equal(results.followed.reason, 'aborted');
   assert.ok(Math.hypot(sim.world.truth.xIn, sim.world.truth.yIn + 40) < 0.01, 'never moved');
   const said = sim.robot.events.map((e) => e.text);
-  for (const kind of ['strafe', 'planTrajectory', 'followTrajectory']) {
-    assert.ok(said.includes(`${kind}: needs a holonomic drivetrain`), `${kind}: ${JSON.stringify(said)}`);
-  }
+  assert.ok(said.includes('strafe: needs a holonomic drivetrain'), JSON.stringify(said));
+});
+
+test('on a tank, followTrajectory() drives out and backs home, and waitUntilWaypoint() catches the stop', () => {
+  // out 24in with a stop, then back to the start: the second section backs up, since its point is
+  // behind the robot where it stops (autons.cpp's trajectoryExample())
+  const chain = [
+    { waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -28 }, { xIn: 0, yIn: -16 }], stopAtEnd: true },
+    { waypoints: [{ xIn: 0, yIn: -40 }] },
+  ];
+  let atStop = null;
+  let result = null;
+  const sim = run(START, function* (a, s) {
+    a.setPose(0, -40, 0);
+    assert.ok(a.planTrajectory(chain));
+    a.runAsync(function* () { result = yield* a.followTrajectory(chain); });
+    assert.ok(yield* a.waitUntilWaypoint(2));
+    atStop = s.world.truth.yIn;
+    yield* a.waitForMotion();
+  });
+  assert.equal(result.reason, 'settled');
+  assert.ok(Math.abs(atStop + 16) < 2.5, `the stop caught at y ${atStop.toFixed(2)}`);
+  const t = sim.world.truth;
+  assert.ok(Math.hypot(t.xIn, t.yIn + 40) < 1.5, `ended at (${t.xIn.toFixed(2)}, ${t.yIn.toFixed(2)})`);
+  // backed up the whole way home: still facing out
+  assert.ok(headingOff(t.headingDeg, 0) < 3, `ended facing ${t.headingDeg.toFixed(1)}`);
 });

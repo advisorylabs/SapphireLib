@@ -39,6 +39,8 @@ struct PathSample {
      * (the start and end only unless PathEnds says the robot is moving there)
      */
     bool stop = false;
+    /** whether a tank backs along the path here: its heading is tangentDeg + 180 */
+    bool reversed = false;
 };
 
 /**
@@ -100,5 +102,28 @@ struct SampledPath {
  * @return SampledPath the samples, about kTrajectorySampleSpacingIn apart
  */
 SampledPath samplePath(const std::vector<TrajectorySection>& sections, const PathEnds& ends = {});
+
+/**
+ * @brief Fit and sample a tank's path through a chain of sections: the robot faces along it
+ *
+ * The position is a quintic Hermite spline per segment, joined at every waypoint with the same
+ * direction and second derivative (by chord length), so curvature changes smoothly through every
+ * waypoint. A waypoint's heading is the way the robot faces there, so the path passes through it
+ * that way (the other way where it backs up, see TrajectorySection::direction); a waypoint
+ * without one gets the direction of the parabola through it and its neighbours, or at the end of
+ * a run, the start's mirrored about the last chord. The second derivative comes from the cubic
+ * Hermite segments either side (weighted to the shorter), and is 0 where the robot is at rest
+ * and at the ends, so a trajectory carried on from another starts straight as that one ended
+ *
+ * It's split at every stopAtEnd point, where a tank may change ends. The heading is the path's
+ * direction (plus 180 backing up), continuous, so headingRateDegPerIn is the curvature
+ *
+ * @param sections the chain. Needs 2 waypoints in all, the first with a heading, and no two in a
+ * row at the same spot. A section can't change ends without a stop before it
+ * @param ends whether the robot is moving at the start (and which way) or the end
+ * @return SampledPath the samples, about kTrajectorySampleSpacingIn apart
+ */
+SampledPath sampleTankPath(const std::vector<TrajectorySection>& sections,
+                           const PathEnds& ends = {});
 
 } // namespace sapphirelib::motion

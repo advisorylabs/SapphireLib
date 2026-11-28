@@ -8,7 +8,7 @@
 // Build & run:
 //   g++ -std=c++20 -Iinclude tests/motion/trajectory_generator_test.cpp \
 //       src/sapphirelib/motion/trajectory_generator.cpp src/sapphirelib/motion/trajectory.cpp \
-//       src/sapphirelib/motion/trajectory_path.cpp \
+//       src/sapphirelib/motion/trajectory_path.cpp src/sapphirelib/motion/tank_path.cpp \
 //       src/sapphirelib/motion/holonomic_feedforward.cpp \
 //       src/sapphirelib/control/feedforward.cpp src/sapphirelib/util/angle.cpp \
 //       -o trajectory_generator_test && ./trajectory_generator_test

@@ -623,6 +623,144 @@ motion::MotionResult TankDrivetrain::approach(motion::FieldPoint target,
     return approach(target, *odometry_, config, std::move(refine));
 }
 
+void TankDrivetrain::setTrajectoryObserver(motion::TrajectoryObserver* observer) {
+    trajectoryObserver_ = observer;
+}
+
+void TankDrivetrain::setTrajectoryTracking(motion::TankTrackingConfig tracking) {
+    *trajectoryTracking_.lock() = tracking;
+}
+
+motion::TankTrackingConfig TankDrivetrain::trajectoryTracking() const {
+    return *trajectoryTracking_.lock();
+}
+
+motion::TrajectoryProgress TankDrivetrain::trajectoryProgress() const {
+    // the motion first: its start publishes the fresh progress before its number
+    const std::uint32_t motion = progressMotion_.load();
+    return motion::TrajectoryProgress{.running = progressRunning_.load(),
+                                      .section = progressSection_.load(),
+                                      .distanceIn = progressDistanceIn_.load(),
+                                      .timeS = progressTimeS_.load(),
+                                      .paused = progressPaused_.load(),
+                                      .piece = progressPiece_.load(),
+                                      .motion = motion};
+}
+
+void TankDrivetrain::publishProgress(const motion::TrajectoryProgress& progress) {
+    progressSection_.store(progress.section);
+    progressDistanceIn_.store(progress.distanceIn);
+    progressTimeS_.store(progress.timeS);
+    progressPaused_.store(progress.paused);
+    progressPiece_.store(progress.piece);
+    progressRunning_.store(progress.running);
+}
+
+motion::MotionResult TankDrivetrain::followTrajectory(const motion::Trajectory& trajectory,
+                                                      const odom::Odometry& odometry,
+                                                      motion::TrajectoryFollowConfig config) {
+    if (trajectory.empty()) {
+        return abortMotion("followTrajectory",
+                           "empty trajectory - check generateTrajectory()'s result.error");
+    }
+    // read once: Auto-Tune finishing mid-motion shouldn't change the plan's feedforward under it
+    const TankAxisModels models = axisModels();
+    if (!models.forward.valid() || !models.turn.valid()) {
+        return abortMotion("followTrajectory",
+                           "no axis models - run Auto-Tune, or setAxisModels() / TUNE.CFG");
+    }
+    const motion::TankTrackingConfig tracking = trajectoryTracking();
+
+    telemetry::event("motion",
+                     "start,followTrajectory,sections=%u,samples=%u,length_in=%.3f,"
+                     "duration_ms=%u,overtime_ms=%u,law=%s",
+                     static_cast<unsigned>(trajectory.sectionCount()),
+                     static_cast<unsigned>(trajectory.samples().size()), trajectory.lengthIn(),
+                     static_cast<unsigned>(std::ceil(trajectory.durationS() * 1000.0)),
+                     static_cast<unsigned>(config.overtimeMs),
+                     tracking.feedback == motion::TankFeedback::ltvUnicycle ? "ltv" : "ramsete");
+
+    const CompetitionWatch watch;
+    bool interrupted = false;
+    bool handedOff = false;
+    motion::TankTrajectoryFollower follower(drivePID_, turnPID_);
+    follower.begin(trajectory, models, config, tracking, pros::millis());
+    publishProgress(follower.progress());
+    progressMotion_.store(progressMotion_.load() + 1);
+    if (trajectoryObserver_ != nullptr) trajectoryObserver_->onTrajectoryStart(trajectory);
+
+    while (true) {
+        // the velocity from the tracking wheels alone, so a localizer correction easing in isn't
+        // mistaken for motion
+        const odom::Odometry::Snapshot snapshot = odometry.snapshot();
+        const motion::TrackingTick tick =
+            follower.update(snapshot.pose, snapshot.rawVelocity, pros::millis());
+        arcadeVolts(tick.volts.forward, tick.volts.turn);
+        publishProgress(follower.progress());
+        if (tick.chain == motion::ChainEvent::continued) {
+            const motion::Trajectory& next = follower.trajectory();
+            telemetry::event("motion",
+                             "continue,followTrajectory,piece=%u,sections=%u,samples=%u,"
+                             "length_in=%.3f,duration_ms=%u,start_ms=%u",
+                             static_cast<unsigned>(tick.piece),
+                             static_cast<unsigned>(next.sectionCount()),
+                             static_cast<unsigned>(next.samples().size()), next.lengthIn(),
+                             static_cast<unsigned>(std::ceil(next.durationS() * 1000.0)),
+                             static_cast<unsigned>(std::lround(follower.pieceStartS() * 1000.0)));
+            if (trajectoryObserver_ != nullptr) {
+                trajectoryObserver_->onTrajectoryContinue(next, follower.pieceStartS(),
+                                                          follower.pieceFirstSection());
+            }
+        } else if (tick.chain != motion::ChainEvent::none) {
+            const char* why = tick.chain == motion::ChainEvent::noNext
+                                  ? "it ended moving and next gave nothing to carry on into"
+                                  : "next's trajectory doesn't start where it ended (plan it "
+                                    "with TrajectoryOptions::from)";
+            SAPPHIRELIB_LOG_WARN("motion", "followTrajectory: settling from speed: %s", why);
+            telemetry::event("motion", "nocontinue,followTrajectory,piece=%u,why=%s",
+                             static_cast<unsigned>(tick.piece),
+                             tick.chain == motion::ChainEvent::noNext ? "none" : "mismatched");
+        }
+        if (trajectoryObserver_ != nullptr) trajectoryObserver_->onTrackingTick(tick);
+        if (follower.reason() != motion::ExitReason::running) break;
+        // autonomous ended (or a disable) under it: stop, rather than drive on into driver control
+        if (watch.changed()) {
+            interrupted = true;
+            break;
+        }
+        // handed off: the volts above stay on for the next motion to take over from
+        if (config.until && config.until()) {
+            handedOff = true;
+            break;
+        }
+        pros::delay(kLoopDelayMs);
+    }
+
+    if (!handedOff) stop();
+    motion::MotionResult result = follower.result();
+    if (handedOff) {
+        result.reason = motion::ExitReason::settled;
+        telemetry::event("motion", "handoff,followTrajectory,distance_in=%.3f",
+                         follower.progress().distanceIn);
+    }
+    if (interrupted || handedOff) {
+        if (interrupted) result.reason = motion::ExitReason::interrupted;
+        // the follower still thinks it's running; nobody else will say otherwise
+        publishProgress(motion::TrajectoryProgress{.running = false,
+                                                   .section = follower.progress().section,
+                                                   .distanceIn = follower.progress().distanceIn,
+                                                   .timeS = follower.progress().timeS,
+                                                   .piece = follower.progress().piece});
+    }
+    return finishMotion("followTrajectory", result);
+}
+
+motion::MotionResult TankDrivetrain::followTrajectory(const motion::Trajectory& trajectory,
+                                                      motion::TrajectoryFollowConfig config) {
+    if (odometry_ == nullptr) return abortMotion("followTrajectory", kNoOdometry);
+    return followTrajectory(trajectory, *odometry_, config);
+}
+
 void TankDrivetrain::stop(BrakeMode mode) {
     left_.setBrakeMode(mode);
     right_.setBrakeMode(mode);

@@ -16,7 +16,7 @@
 // the weights and the recovery fit against it.
 //
 // Build & run:
-//   g++ -std=c++20 -Iinclude tests/localization/particle_filter_test.cpp src/sapphirelib/localization/particle_filter.cpp src/sapphirelib/localization/field_map.cpp src/sapphirelib/localization/sensor_model.cpp -o particle_filter_test && ./particle_filter_test
+//   g++ -std=c++20 -Iinclude tests/localization/particle_filter_test.cpp src/sapphirelib/localization/particle_filter.cpp src/sapphirelib/localization/field_map.cpp src/sapphirelib/localization/sensor_model.cpp src/sapphirelib/localization/wall_reset.cpp -o particle_filter_test && ./particle_filter_test
 
 #include <algorithm>
 #include <array>
@@ -492,6 +492,107 @@ void testRecoveryFitReportsTheLatestFit() {
     assert(bumped.fast < first.fast && bumped.slow < first.slow && bumped.fast < bumped.slow);
 }
 
+// --- The MCL tank work (tools/sim/test/mcl.test.js checks the same) ----------------------------
+
+void testWheelScaleLearnsWornWheels() {
+    // odometry reads 1in a step, the robot really goes 0.97in; front and back read every 10th step
+    const auto run = [](WheelScaleConfig wheelScale, double& scale, double& errorIn) {
+        const FieldMap map = FieldMap::centered();
+        ParticleFilter filter(map, fourSensors(), {.wheelScale = wheelScale, .seed = 21});
+        filter.reset(0, -40, 0.5);
+        double y = -40;
+        for (int step = 0; step < 60; ++step) {
+            filter.predict(0, 1.0, 0);
+            y += 0.97;
+            auto readings = readingsFrom(map, fourSensors(), 0, y, 0, nullptr);
+            if (step % 10 != 9) {
+                readings[0].valid = false;
+                readings[2].valid = false;
+            }
+            filter.weigh(0, readings);
+            filter.resampleIfNeeded();
+        }
+        scale = filter.estimate().wheelScale;
+        errorIn = std::fabs(filter.estimate().yIn - y);
+    };
+    double plainScale = 0.0;
+    double plainError = 0.0;
+    double learnedScale = 0.0;
+    double learnedError = 0.0;
+    run({}, plainScale, plainError);
+    run({.spread = 0.03, .jitterPerIn = 0.001}, learnedScale, learnedError);
+    std::printf("  wheel scale: learned %.4f, error %.3fin (plain %.3fin)\n", learnedScale,
+                learnedError, plainError);
+    assert(std::fabs(plainScale - 1.0) < 1e-12);
+    assert(learnedScale < 0.995);
+    assert(learnedError < 0.75 * plainError);
+}
+
+// settled at (0, -30), then bumped to (7, -35) without odometry seeing it
+void runBumpedFilter(bool fromSensors, int& foundAfter, double& endIn) {
+    const FieldMap map = FieldMap::centered();
+    ParticleFilter filter(map, fourSensors(), {.recovery = {.fromSensors = fromSensors}, .seed = 5});
+    filter.reset(0, -30, 0.5);
+    for (int i = 0; i < 10; ++i) {
+        filter.predict(0, 0, 0);
+        filter.weigh(0, readingsFrom(map, fourSensors(), 0, -30, 0, nullptr));
+        filter.resampleIfNeeded();
+    }
+    foundAfter = -1;
+    for (int i = 1; i <= 60; ++i) {
+        filter.predict(0, 0, 0);
+        filter.weigh(0, readingsFrom(map, fourSensors(), 7, -35, 0, nullptr));
+        filter.resampleIfNeeded();
+        const Estimate e = filter.estimate();
+        if (foundAfter < 0 && distance(e.xIn, e.yIn, 7, -35) < 1.0) foundAfter = i;
+    }
+    endIn = distance(filter.estimate().xIn, filter.estimate().yIn, 7, -35);
+}
+
+void testSensorResettingFindsABumpedRobot() {
+    int resetFound = 0;
+    double resetEnd = 0.0;
+    int spreadFound = 0;
+    double spreadEnd = 0.0;
+    runBumpedFilter(true, resetFound, resetEnd);
+    runBumpedFilter(false, spreadFound, spreadEnd);
+    std::printf("  sensor resetting: found after %d updates, ends %.3fin (spreading: %.3fin)\n",
+                resetFound, resetEnd, spreadEnd);
+    assert(resetFound > 0 && resetFound <= 6);
+    assert(resetEnd < 0.6);
+    assert(spreadEnd > 1.0);
+}
+
+void testSensorResettingLeavesAnUnmappedObstacleAlone() {
+    // two readings off something the map doesn't have: the fit drops and recovery runs, but the
+    // other two still agree with the estimate, so nothing is placed from the readings
+    const auto worst = [](bool fromSensors) {
+        const FieldMap map = FieldMap::centered();
+        ParticleFilter filter(map, fourSensors(),
+                              {.recovery = {.fromSensors = fromSensors}, .seed = 9});
+        filter.reset(10, -20, 0.5);
+        for (int i = 0; i < 10; ++i) {
+            filter.predict(0, 0, 0);
+            filter.weigh(0, readingsFrom(map, fourSensors(), 10, -20, 0, nullptr));
+            filter.resampleIfNeeded();
+        }
+        double out = 0.0;
+        for (int i = 0; i < 40; ++i) {
+            filter.predict(0, 0, 0);
+            auto readings = readingsFrom(map, fourSensors(), 10, -20, 0, nullptr);
+            readings[0] = DistanceReading{.distanceIn = 20, .valid = true};
+            readings[1] = DistanceReading{.distanceIn = 15, .valid = true};
+            filter.weigh(0, readings);
+            filter.resampleIfNeeded();
+            out = std::max(out, distance(filter.estimate().xIn, filter.estimate().yIn, 10, -20));
+        }
+        return out;
+    };
+    const double reset = worst(true);
+    assert(reset < 1.0);
+    assert(std::fabs(reset - worst(false)) < 1e-12);
+}
+
 void testGoldenRun() {
     // a fixed, seeded sequence. The JavaScript port must land on the same numbers
     const FieldMap map = FieldMap::centered();
@@ -543,6 +644,9 @@ int main() {
     testSampleParticlesFollowsTheWeights();
     testRecoveryFitReportsTheLatestFit();
     testGoldenRun();
+    testWheelScaleLearnsWornWheels();
+    testSensorResettingFindsABumpedRobot();
+    testSensorResettingLeavesAnUnmappedObstacleAlone();
     std::printf("particle_filter_test: all tests passed\n");
     return 0;
 }
