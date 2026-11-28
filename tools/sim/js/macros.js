@@ -1,7 +1,7 @@
 /*
  * SapphireLib simulator: macros.js
  *
- * The robot's lift, claw and extender for autonomous routines: the calls
+ * The robot's lift and claw for autonomous routines: the calls
  * src/robot/autons.cpp makes from include/robot/macros.hpp, against a
  * simulated lift and Override's Pins, so a routine in routines.js can score
  * the way the robot does.
@@ -190,7 +190,6 @@
       clawClosed: preload,
       clawMovedAtMs: -kPistonMs,
       jawsClosed: preload,
-      extended: false,
       autoClawArmed: false,
       // when the claw last opened, for setAutoClaw() turning on long after (macros.cpp)
       clawOpenedMs: 0,
@@ -480,13 +479,6 @@
 
       autoClaw: () => state.autoClaw.on,
 
-      setExtended(out) {
-        state.extended = out;
-        log(`setExtended(${out})`);
-      },
-
-      extended: () => state.extended,
-
       setLiftLevel(goal, level) {
         if (!LADDER[goal]) throw new Error(`setLiftLevel(): no goal "${goal}"`);
         state.table = goal;
@@ -526,7 +518,7 @@
       status() {
         return {
           liftDeg: state.liftDeg, targetDeg: state.target, goal: ladder().name, level: levelNumber(),
-          clawClosed: state.clawClosed, extended: state.extended, autoClaw: state.autoClaw.on,
+          clawClosed: state.clawClosed, autoClaw: state.autoClaw.on,
           sensorMm: clawSensorMm(), claw: clawFrame(), lastGrab: state.lastGrab || null,
         };
       },

@@ -70,16 +70,16 @@ void odomTest() {
     turnToPoint(0, 24); // face where it started out
 }
 
-// Background motions: the side piston goes out 12in into a drive and comes
-// back in near the end, while the robot keeps driving. Then a turn around
+// Background motions: the lift goes up to ALLIANCE's L1 12in into a drive and
+// back down near the end, while the robot keeps driving. Then a turn around
 // that has to go right, and home. Needs about 3ft clear ahead.
 void asyncExample() {
     setPose(0, 0, 0);
     runAsync([] { moveToPoint(0, 36); });
-    waitUntilTraveled(12);      // 12in into the move...
-    macros::setExtended(true);  // ...push the side piston out
-    waitUntilNear(0, 36, 6);    // 6in from the end...
-    macros::setExtended(false); // ...pull it back in
+    waitUntilTraveled(12);                           // 12in into the move...
+    macros::setLiftLevel(macros::Goal::alliance, 1); // ...start the lift up
+    waitUntilNear(0, 36, 6);                         // 6in from the end...
+    macros::setLiftLevel(macros::Goal::alliance, 0); // ...and back down
     waitForMotion();
     turnTo(180, clockwise);
     moveToPoint(0, 0);
@@ -96,8 +96,8 @@ void pathExample() {
 
 // A trajectory as the simulator's Paths tab writes one (Copy C++), with
 // things done at its points without slowing down: out 24in with the
-// side piston going out as it passes point 1, a stop at point 2 where the claw
-// opens and the side piston comes back in, then straight back to the start
+// lift going up as it passes point 1, a stop at point 2 where the claw
+// opens and the lift comes back down, then straight back to the start
 // (point 3), where the claw closes again. A point the plan never reaches
 // (held up until the motion timed out) ends the routine there, so the claw
 // never opens short of where it should. Needs about 30in clear ahead.
@@ -116,10 +116,10 @@ void trajectoryExample() {
     planTrajectory(kTrajectoryExample); // a few ms now, rather than once moving
     runAsync([] { followTrajectory(kTrajectoryExample); });
     if (!waitUntilWaypoint(1)) return;
-    macros::setExtended(true);
+    macros::setLiftLevel(macros::Goal::alliance, 1);
     if (!waitUntilWaypoint(2)) return;
     macros::setClawClosed(false);
-    macros::setExtended(false);
+    macros::setLiftLevel(macros::Goal::alliance, 0);
     if (!waitUntilWaypoint(3)) return;
     macros::setClawClosed(true);
     waitForMotion();
@@ -204,7 +204,6 @@ const sapphirelib::localization::WallResetConfig kGoalReset{.cornerMarginIn = 2.
 // the goal). Ends with the claw open on the goal.
 void preloadOntoGoal() {
     macros::setClawClosed(true);
-    macros::setExtended(true);
     setPose(-60.6, -5, 90);
     setMcl(false);
     macros::setLiftLevel(macros::Goal::alliance, 1);

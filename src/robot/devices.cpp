@@ -12,7 +12,6 @@
 #include "robot/config.hpp"
 #include "robot/macros.hpp"
 #include "robot/tune.hpp"
-#include "robot/vision.hpp"
 #include "sapphirelib/auton/auton.hpp"
 #include "sapphirelib/util/log.hpp"
 
@@ -264,14 +263,10 @@ void initDevices() {
     sapphirelib::auton::use(chassis, odometry(), &localizer(),
                             {.wallReset = {.cornerMarginIn = 16.0, .maxJumpIn = 60.0}});
 
-    // Lift/claw/side piston driver macros, see macros.hpp. Zeroes the lift's
+    // Lift and claw driver macros, see macros.hpp. Zeroes the lift's
     // encoders here, and driver control zeroes them again on every press of
     // the bottom switch.
     macros::initialize();
-
-    // The AI Vision sensor, set up to see the yellow Pins (vision.hpp). Only
-    // a routine steering by it would read it, and none does now.
-    vision::initialize();
 
     // Auto-Tune's measured axis models (its readout and the SD log print
     // them), for velocity sticks and approach(). TODO: the holonomic drive's,

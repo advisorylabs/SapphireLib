@@ -34,11 +34,12 @@ namespace robot::ports {
 // wheels must spin forward; if they don't, flip the sign of the one still
 // plugged in. Then the other one. With all four in, full forward on the left
 // stick must spin every wheel forward.
-constexpr std::int8_t kFrontLeft = 9;
-constexpr std::int8_t kFrontRight = -19;
-constexpr std::int8_t kBackLeft = 2;
-constexpr std::int8_t kBackRight = -20;
-constexpr std::uint8_t kImu = 4;
+// 2026-11-28 port list from the team (signs as given; still check them as above).
+constexpr std::int8_t kFrontLeft = -11;
+constexpr std::int8_t kFrontRight = 19;
+constexpr std::int8_t kBackLeft = -18;
+constexpr std::int8_t kBackRight = 6;
+constexpr std::uint8_t kImu = 7;
 
 // --- Odometry tracking wheels (rotation sensors) ---
 // Vertical is reversed, as it had to be on the test chassis; see its
@@ -46,10 +47,13 @@ constexpr std::uint8_t kImu = 4;
 // page, facing 0, driving forward must raise Y, and pushing the robot to its
 // right by hand must raise X (a tank can't strafe). Negate whichever one goes
 // the wrong way.
-constexpr std::int8_t kVerticalTracking = -6;
-constexpr std::int8_t kHorizontalTracking = 3;
+// The horizontal wheel reads positive moving left (team, 2026-11-28), so it's
+// reversed here to read positive moving right. The vertical one's sign is
+// unchecked.
+constexpr std::int8_t kVerticalTracking = 13;
+constexpr std::int8_t kHorizontalTracking = -10;
 
-// --- Lift, claw, and side piston (macros.cpp) ---
+// --- Lift and claw (macros.cpp) ---
 // The lift's motors, all driven together, as many as the lift has: add or
 // remove one here and the lift, the Diagnostics page, the telemetry and the
 // controller's motor readouts (LEFT) all follow. They're lettered A, B, C...
@@ -63,49 +67,30 @@ constexpr std::int8_t kHorizontalTracking = 3;
 //
 // After moving one, check each motor on its own (Diagnostics, then the LEFT
 // readout's volts in debug mode).
-constexpr std::array<std::int8_t, 3> kLiftMotors{14, -13, -10};
+// A on 16 spins clockwise to lift, B on 12 and C on 20 counterclockwise: the
+// same pattern as before (A forward, B and C reversed). Check with L1 in debug.
+constexpr std::array<std::int8_t, 3> kLiftMotors{16, -12, -20};
 // A limit switch the lift presses at the bottom of its travel, on a 3-wire
 // port. Each press zeroes the lift's encoders, and a lift heading for the
 // bottom creeps down until it's pressed (only so far past where the encoders
 // put the bottom, see macros.cpp).
-constexpr char kLiftBottomSwitch = 'A';
+constexpr char kLiftBottomSwitch = 'H';
 // Sees a pin in the claw: autoClaw closes on it at the bottom, and the Branch
 // autons pick their branch by it.
+// TODO: not plugged in yet (2026-11-28); set the port when it is.
 constexpr std::uint8_t kClawDistance = 15;
-// The pistons, on 3-wire ports (not smart ports). R1 opens and closes the
-// claw, a score opens it, and autoClaw closes it. Y pushes both side toggles
-// out and pulls them back in, and each one out also fires on its own when its
-// sensors see something (see Side toggles below, and macros.hpp).
+// The claw's piston, on a 3-wire port (not a smart port). R1 opens and closes
+// the claw, a score opens it, and autoClaw closes it.
+// TODO: not plugged in yet (2026-11-28); set the port when it is.
 constexpr char kClawPiston = 'B';
-constexpr char kLeftTogglePiston = 'H';
-constexpr char kRightTogglePiston = 'G';
 
 // --- Localization distance sensors (devices.cpp) ---
 // One per side, for Monte Carlo localization. The team calls them by
 // compass point, with north the robot's front.
-constexpr std::uint8_t kDistanceFront = 21;  // north
-constexpr std::uint8_t kDistanceRight = 8; // east
-constexpr std::uint8_t kDistanceBack = 11;  // south
-constexpr std::uint8_t kDistanceLeft = 12;   // west
-
-// --- Side toggles (macros.cpp) ---
-// Each side's toggle fires when its distance sensor reads close enough and
-// its optical sensor sees red, yellow or blue (macros.cpp's kToggle*). The
-// distance sensors are the localizer's west and east ones above; give a
-// toggle its own here if it gets one.
-constexpr std::uint8_t kLeftToggleOptical = 17;
-constexpr std::uint8_t kRightToggleOptical = 1; // on 18 until the AI Vision sensor took it
-constexpr std::uint8_t kLeftToggleDistance = kDistanceLeft;
-constexpr std::uint8_t kRightToggleDistance = kDistanceRight;
-
-// --- AI Vision sensor (vision.cpp) ---
-// Sees the yellow/yellow Pins with its own AI model of the game elements, for
-// a routine's run onto one to steer by (vision.hpp). No routine does now: the
-// Triple Pin's runs end in an approach() without a camera. Driver control
-// never reads it, autoClaw included. It has to be
-// running the competition model (VEXcode's AI Vision Utility sets that). The
-// Diagnostics page checks it ("AI Vision sensor").
-constexpr std::uint8_t kVision = 18;
+constexpr std::uint8_t kDistanceFront = 5; // north
+constexpr std::uint8_t kDistanceRight = 9; // east
+constexpr std::uint8_t kDistanceBack = 8;  // south
+constexpr std::uint8_t kDistanceLeft = 1;  // west
 
 } // namespace robot::ports
 
@@ -195,17 +180,5 @@ constexpr double kLeftSensorRightIn = -4.88;
 // pieces facing each other.
 constexpr double kSensorCalibrationBoxWidthIn = 0.0;
 constexpr double kSensorCalibrationBoxDepthIn = 0.0;
-
-// Where the AI Vision sensor's lens sits, from the tracking center: inches
-// forward and right (as the distance sensors above), and which way it looks,
-// degrees off the robot's front (positive turned right). With right and yaw
-// both 0 the camera is on the robot's centerline looking straight ahead, so a
-// Pin centered in its image is a Pin centered on the claw, which is what the
-// steering aims for (vision.cpp). Mounted off the centerline or turned, set
-// them and it still aims the claw, not the image's middle, at the Pin.
-// TODO: measure all three; these are the centerline guess.
-constexpr double kVisionForwardIn = -6.0;
-constexpr double kVisionRightIn = 0.0;
-constexpr double kVisionYawDeg = 0.0;
 
 } // namespace robot

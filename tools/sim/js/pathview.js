@@ -19,8 +19,8 @@
  * null for none), breaks, sections }: section k ends at waypoint breaks[k]
  * (each section after the first starts from the previous one's last point),
  * and sections[k] is { constraints, stopAtEnd }. A waypoint may also say what
- * the robot's claw and extender do on reaching it: claw 'open' or 'close',
- * extender 'out' or 'in' (see ACTIONS), absent for nothing. They go out in the
+ * the robot's claw does on reaching it: claw 'open' or 'close' (see ACTIONS),
+ * absent for nothing. They go out in the
  * routine Copy C++ writes after the sections: the trajectory in the background
  * (runAsync()), and each action after a waitUntilWaypoint() for its point.
  *
@@ -48,17 +48,15 @@
   const AXES = [['forward', 'Fwd', 'in'], ['strafe', 'Strafe', 'in'], ['turn', 'Turn', '°']];
   // each section's color, by the page's CSS tokens (render.js reads the same names)
   const SECTION_COLORS = ['series-1', 'series-3', 'series-7', 'series-5', 'series-4', 'series-2'];
-  // What a point can have the robot's claw and extender do, and the call that does it in
+  // What a point can have the robot's claw do, and the call that does it in
   // autons.cpp (include/robot/macros.hpp). `field` is the waypoint's field for that mechanism and
   // `value` what it holds for this one; within a point they go out in this order.
   const ACTIONS = [
     { field: 'claw', value: 'open', call: 'setClawClosed', arg: 'false', label: 'claw open' },
     { field: 'claw', value: 'close', call: 'setClawClosed', arg: 'true', label: 'claw close' },
-    { field: 'extender', value: 'out', call: 'setExtended', arg: 'true', label: 'ext out' },
-    { field: 'extender', value: 'in', call: 'setExtended', arg: 'false', label: 'ext in' },
   ];
   // each mechanism's field and name, in ACTIONS' order
-  const MECHANISMS = [['claw', 'Claw'], ['extender', 'Extender']];
+  const MECHANISMS = [['claw', 'Claw']];
 
   // --- The document -----------------------------------------------------------------------------
 
@@ -246,7 +244,7 @@
     return out;
   }
 
-  /** What waypoint w has the claw and the extender do, as short labels for the field. */
+  /** What waypoint w has the claw do, as short labels for the field. */
   function actionLabels(w) {
     return ACTIONS.filter((action) => w[action.field] === action.value).map((action) => action.label);
   }
@@ -412,7 +410,7 @@
       const name = nameMatch ? nameMatch[1].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase() : 'pasted';
       const doc = fromSections(chain, name);
       if (!actions) return { ok: true, error: '', doc };
-      // what the claw and the extender do along it, if the routine was pasted too: each call
+      // what the claw does along it, if the routine was pasted too: each call
       // after a waitUntilWaypoint() happens at that point
       const calls = /\bwaitUntilWaypoint\s*\(\s*(\d+)\s*\)|\bmacros\s*::\s*(\w+)\s*\(\s*(\w+)\s*\)/g;
       let at = null;
@@ -435,7 +433,7 @@
 
   /**
    * Every path in pasted C++, in order: each constant parseCpp() can read, so a routine driven in
-   * several trajectories comes in whole, a path each. With several, their claw and extender
+   * several trajectories comes in whole, a path each. With several, their claw
    * actions aren't read (a routine's calls don't say which path they're for); a lone path's are, as
    * parseCpp() reads them, from everything after it: in a whole file (autons.cpp) that's other
    * routines too, and if their calls aren't a point's the path comes in without its actions, with
@@ -455,7 +453,7 @@
     if (one.ok || !found.length) return { ok: one.ok, error: one.error, docs: one.ok ? [one.doc] : [] };
     // one path whose actions can't be read, the rest of a whole file (autons.cpp's other
     // routines) after it: the path alone, saying why its actions didn't come in
-    return { ok: true, error: '', docs: [found[0].doc], warning: `its claw and extender actions weren't read: ${one.error}` };
+    return { ok: true, error: '', docs: [found[0].doc], warning: `its claw actions weren't read: ${one.error}` };
   }
 
   // --- The robot's logged models ---------------------------------------------------------------
@@ -726,7 +724,7 @@
           { disabled: !hasHeading, 'aria-label': `Waypoint ${j} heading` });
         const swatch = el('i', { class: 'sec-sw' });
         swatch.style.background = sectionColor(section);
-        // a dot for a point where the claw or the extender does something (renderPointActions())
+        // a dot for a point where the claw does something (renderPointActions())
         const labels = actionLabels(w);
         const dot = labels.length ? el('i', { class: 'act-dot', title: labels.join(', ') }) : null;
         const actions = el('td', { class: 'actions' }, [
@@ -755,14 +753,14 @@
       renderPointActions();
     }
 
-    /** Under the table: what the claw and the extender do as the robot reaches the selected point. */
+    /** Under the table: what the claw does as the robot reaches the selected point. */
     function renderPointActions() {
       const d = doc();
       const j = state.selected;
       const w = d.waypoints[j];
       const box = $('path-point-actions');
       if (!w) {
-        box.replaceChildren(el('span', { class: 'hint', text: 'Select a point to have the claw or the extender do something as the robot reaches it.' }));
+        box.replaceChildren(el('span', { class: 'hint', text: 'Select a point to have the claw open or close as the robot reaches it.' }));
         return;
       }
       box.replaceChildren(el('strong', { text: `Point ${j}` }), ...MECHANISMS.map(([field, label]) => {

@@ -619,7 +619,7 @@
      * The Paths tab's path: the plan colored by speed (slow grey, fast sapphire, fastest amber),
      * faint footprints of the robot along it, the points in their sections' colors (squares
      * where a section ends, filled where the robot stops), each heading's handle, and a tag on
-     * each point with what the claw and the extender do there.
+     * each point with what the claw does there.
      */
     drawPathEditor(editor, settings) {
       const ctx = this.ctx;
@@ -712,7 +712,7 @@
         ctx.fillStyle = c['ink-2'];
         ctx.font = '600 11px system-ui, sans-serif';
         ctx.fillText(String(j), x + 9, y + 15);
-        // what the claw and the extender do here, on a tag so it reads over the field
+        // what the claw does here, on a tag so it reads over the field
         const labels = root.SIM.pathview.actionLabels(w);
         if (labels.length) {
           const text = labels.join(' · ');

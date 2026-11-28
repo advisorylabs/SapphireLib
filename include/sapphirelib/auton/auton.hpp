@@ -37,7 +37,7 @@
  *     setPose(-48, -60, 0);
  *     runAsync([] { moveToPoint(-48, -24); });
  *     waitUntilTraveled(20);       // 20in into the move...
- *     macros::setExtended(true);   // ...push the extender out
+ *     intake.move_voltage(12000);  // ...start the intake
  *     waitForMotion();
  *     turnTo(90);
  *     if (!moveToPose(-24, -24, 90).settled()) return; // blocked: stop here

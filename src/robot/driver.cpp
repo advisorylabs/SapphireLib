@@ -2,8 +2,8 @@
  * \file driver.cpp
  *
  * Driver control: stick shaping, split arcade driving, the X+UP testing
- * shortcut, and the LED buttons (X, UP, DOWN). The claw,
- * lift, and side piston buttons are in macros.cpp.
+ * shortcut, and the LED buttons (X, UP, DOWN). The claw and
+ * lift buttons are in macros.cpp.
  *
  * Team 96671H: Hitmen
  */

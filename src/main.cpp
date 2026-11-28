@@ -3,7 +3,7 @@
  *
  * PROS's competition callbacks, and nothing else: each one hands off to the
  * robot program in src/robot/ (ports in include/robot/config.hpp, devices,
- * screen, autons, tuning, telemetry, driver control, the lift/claw/side piston
+ * screen, autons, tuning, telemetry, driver control, the lift and claw
  * macros, the auto cycle, and the LEDs).
  *
  * Team 96671H: Hitmen
@@ -21,15 +21,6 @@
 #include "robot/telemetry.hpp"
 #include "sapphirelib/api.hpp"
 
-namespace {
-
-// Whether driver control's next start is a fresh one, which pushes both side
-// toggles out (opcontrol()): the program's first start of it, or the first
-// after autonomous. Not a re-enable partway through driver control (a field
-// fault), which leaves them where the driver had them.
-std::atomic<bool> freshDriverStart{true};
-
-} // namespace
 
 /**
  * Runs initialization code. This occurs as soon as the program is started.
@@ -117,8 +108,6 @@ void competition_initialize() {
  * from where it left off.
  */
 void autonomous() {
-    // First, so a routine cut off by the end of the period still counts.
-    freshDriverStart.store(true);
     // The claw starts open: autonomous closes it on the preload and lifts it,
     // ahead of the routine. Driver control's start leaves the claw alone.
     // The valves are resent first, as at every enable (resendPistons()).
@@ -143,12 +132,6 @@ void autonomous() {
 void opcontrol() {
     sapphirelib::input::Controller& controller = robot::controller();
 
-    // Driver control starts with both side toggles out, whichever autonomous
-    // left in (a routine can pull the left one in), so both fire on their own
-    // until Y's first press pulls them in. Only on a fresh start
-    // (freshDriverStart).
-    if (freshDriverStart.exchange(false)) robot::macros::setExtended(true);
-
     while (true) {
         // One sample of every button and stick, and this tick's "now".
         controller.update();
@@ -156,7 +139,7 @@ void opcontrol() {
         // the driver asked for next to what the robot did.
         robot::logDriver(controller);
 
-        // Claw, lift, and side piston buttons (R1/R2/L1/L2/Y/RIGHT/LEFT). Runs
+        // Claw and lift buttons (R1/R2/L1/L2/RIGHT/LEFT). Runs
         // ahead of the busy checks below, so they keep working during a GUI
         // routine and the auto cycle.
         robot::macros::update(controller);

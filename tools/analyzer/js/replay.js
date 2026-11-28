@@ -955,7 +955,7 @@
             if (mech.has('claw')) {
               // The pneumatic claw, extender and bottom switch.
               add('claw', mech.valueAt('claw', t, 0.5) === 1 ? 'closed' : 'open');
-              add('extender', mech.valueAt('extender', t, 0.5) === 1 ? 'out' : 'in');
+              if (mech.has('extender')) add('extender', mech.valueAt('extender', t, 0.5) === 1 ? 'out' : 'in');
               add('bottom switch', mech.valueAt('bottom', t, 0.5) === 1 ? 'pressed' : '-');
               add('piece', Number.isFinite(piece) && piece < 100 ? `yes (${piece.toFixed(0)} mm)` : 'no');
             } else {

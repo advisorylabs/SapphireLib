@@ -32,9 +32,11 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   `git show HEAD:path`. Write Python edit scripts to a file rather than heredocs (escaping).
 
 ## The robot (2026-11-27)
-- Tank since 2026-11-21: six 2.75in wheels (omni corners, traction middle), 4 blue motors
-  (FL 9, BL 2, FR -19, BR -20; signs unchecked), 600:450 to the wheels (~65 in/s free), vertical
-  and horizontal tracking wheels, IMU, distance sensors for MCL.
+- Tank since 2026-11-21: six 2.75in wheels (omni corners, traction middle), 4 blue motors,
+  600:450 to the wheels (~65 in/s free), vertical and horizontal tracking wheels, IMU, distance
+  sensors for MCL. Ports are config.hpp's (team list 2026-11-28; vertical wheel and lift signs
+  unchecked). Claw piston and claw distance sensor not plugged in yet. Side toggles, their
+  opticals, the alliance picker and the AI Vision sensor were removed 2026-11-28 (in git history).
 - Drive/turn PIDs and axis models are the old holonomic placeholders: run Auto-Tune (Fwd, Turn)
   first. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).

@@ -207,13 +207,12 @@ test('Paste C++ reads it back, comments and all', () => {
   assert.match(P.parseCpp('kX{{.waypoints = {{.xIn = kA, .yIn = 2}}}};').error, /expected a number, true, false, or \{/);
 });
 
-test('a point\'s claw and extender actions go out in the routine, and come back', () => {
+test('a point\'s claw actions go out in the routine, and come back', () => {
   const doc = P.fromSections(SMALL, 'left rush');
-  P.setAction(doc, 1, 'extender', 'out');
+  P.setAction(doc, 1, 'claw', 'close');
   P.setAction(doc, 2, 'claw', 'open');
-  P.setAction(doc, 2, 'extender', 'in');
   P.setAction(doc, 3, 'claw', 'close');
-  assert.deepEqual(P.actionLabels(doc.waypoints[2]), ['claw open', 'ext in']);
+  assert.deepEqual(P.actionLabels(doc.waypoints[2]), ['claw open']);
   // the sections the planner gets don't change
   assert.deepEqual(P.toSections(doc), P.toSections(P.fromSections(SMALL, 'left rush')));
   const text = P.toCpp(doc, '3.42 s planned with the Robot tab\'s models');
@@ -225,10 +224,9 @@ test('a point\'s claw and extender actions go out in the routine, and come back'
     '    setPose(-48, -60, 0);',
     '    runAsync([] { followTrajectory(kLeftRush); });',
     '    if (!waitUntilWaypoint(1)) return;',
-    '    macros::setExtended(true);',
+    '    macros::setClawClosed(true);',
     '    if (!waitUntilWaypoint(2)) return;',
     '    macros::setClawClosed(false);',
-    '    macros::setExtended(false);',
     '    if (!waitUntilWaypoint(3)) return;',
     '    macros::setClawClosed(true);',
     '    waitForMotion();',
@@ -247,10 +245,10 @@ test('a point\'s claw and extender actions go out in the routine, and come back'
         runAsync([] { followTrajectory(kLeftRush); });
         waitUntilWaypoint( 0 );
         printf("go\\n");
-        macros :: setExtended( true );
+        macros :: setClawClosed( true );
     }`);
   assert.ok(hand.ok, hand.error);
-  assert.equal(hand.doc.waypoints[0].extender, 'out');
+  assert.equal(hand.doc.waypoints[0].claw, 'close');
   // a call that isn't an action, on a point the path doesn't have, or before any point
   assert.match(P.parseCpp(`${sections} waitUntilWaypoint(0); macros::setIntake(true);`).error,
     /isn't something a point can do/);
@@ -260,7 +258,6 @@ test('a point\'s claw and extender actions go out in the routine, and come back'
   // clearing one takes it off; with none left, the routine just drives it
   for (const j of [1, 2, 3]) {
     P.setAction(doc, j, 'claw', null);
-    P.setAction(doc, j, 'extender', null);
   }
   assert.deepEqual(P.actionsOf(doc), []);
   assert.ok(!P.toCpp(doc).includes('waitUntilWaypoint'));
@@ -298,7 +295,7 @@ test('Paste C++ reads every path a routine has: autons.cpp\'s, which plans with 
   const parsed = P.parseCppAll(source);
   assert.ok(parsed.ok, parsed.error);
   // the trajectory example's: Triple Pin drives point to point, with no paths. A lone path's claw
-  // and extender actions are read from what follows it, here every routine after it, whose other
+  // actions are read from what follows it, here every routine after it, whose other
   // macros calls aren't a point's: the path comes in without them, saying so
   assert.deepEqual(parsed.docs.map((d) => d.name), ['trajectory example']);
   assert.match(parsed.warning, /actions weren't read/);

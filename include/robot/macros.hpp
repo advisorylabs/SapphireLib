@@ -1,13 +1,12 @@
 /**
  * \file robot/macros.hpp
  *
- * Driver macros for the lift, the claw, and the side piston, built on
+ * Driver macros for the lift and the claw, built on
  * SapphireLib's input/, mechanism/, and util/ primitives. Robot-specific, so
  * it sits outside include/sapphirelib and is kept out of the library archive
  * (see EXCLUDE_SRC_FROM_LIB in the Makefile).
  *
- * The robot starts with the claw open, the side piston in, and the lift at the
- * bottom, and autonomous's start closes the claw on the preload (see Bottom
+ * The robot starts with the claw open and the lift at the bottom, and autonomous's start closes the claw on the preload (see Bottom
  * lift). Scoring beats every other macro, and once
  * a score has started nothing interrupts it, but for L2 while it waits on the
  * robot to back off (see L2).
@@ -49,9 +48,6 @@
  *              within 80ms of the first is clean; pressed later while the
  *              first is still held, it still toggles autoClaw, but the first
  *              has already acted on its own.
- *   Y          Push both side toggles out, or pull them both back in (both in
- *              if either was out). Works at any time, a score included. Each
- *              one out also fires on its own (see Side toggles).
  *   RIGHT      Cycle goal (ALLIANCE, MEDIUM, CENTER), each with its own
  *              level heights and level count. The lift keeps its level (its
  *              L number), moving to the new goal's height for it: from
@@ -61,26 +57,7 @@
  *   LEFT       Cycle the controller's bottom line: lift position and target,
  *              the claw's sensor (CLAW: its reading, and how fast the robot
  *              drove onto the last pin autoClaw grabbed, in in/s), then each
- *              lift motor's volts, current, and temperature, then each side
- *              toggle's sensors, left then right: "LY* 48 62%   40"
- *              is the left optical seeing yellow (R, Y, B, or - for no
- *              color), '*' while they'd fire it, the optical's hue (degrees)
- *              and saturation, and the distance sensor (mm).
- *
- * Side toggles: two pistons, left (H) and right (G). Y moves both together.
- * Each one out also fires on its own, in every mode, to flip what it's next
- * to round to our alliance's color (alliance.hpp, picked on the controller
- * before the match, red off the field): when its distance sensor (config.hpp:
- * the localizer's west or east one) reads under 65mm and its optical (17
- * left, 1 right) sees a color that isn't ours, yellow (or the green yellow
- * sometimes reads as) or blue on red, red or yellow on blue, it goes in for
- * 250ms, then back out for 250ms, and only then can it fire again; still
- * seeing the wrong color, it does. A toggle Y has pulled in stays in and
- * doesn't fire. The numbers and the colors' hue ranges are kToggle* and
- * kRedHues and the rest in macros.cpp. Driver control only: autonomous moves
- * them, together or one at a time, with setExtended(). Driver control starts
- * with both out (main.cpp's opcontrol()), wherever autonomous left them, so
- * both fire on their own from its start until Y pulls them in.
+ *              lift motor's volts, current, and temperature.
  *
  * autoClaw: only while clawSpeed is on (R1+R2). With the claw open and the
  * lift down at its bottom level, the claw closes on a pin by itself, early
@@ -91,8 +68,7 @@
  * or a score), autoClaw waits for the sensor to see the claw empty before it
  * closes again, so opening the claw to drop a pin doesn't snap it shut on
  * the same one. Opening an empty claw leaves autoClaw ready for the next
- * pin. The AI Vision sensor (vision.hpp) plays no part in driver control's
- * autoClaw: it sits idle outside autonomous's runs onto the Pins.
+ * pin.
  *
  * Bottom lift: at the bottom level, the lift sits at 75 motor degrees
  * whenever the claw is closed, and all the way down whenever it's open. So a
@@ -139,16 +115,16 @@
  * lift ignores its levels, and L1 and L2 power its motors directly, up and
  * down for as long as they're held, braking wherever it's let go, encoders or
  * no encoders. L2 stops at the bottom switch. Nothing else moves the lift: R2
- * never scores, and autoClaw is off. R1 and Y still work the pistons. Leaving
+ * never scores, and autoClaw is off. R1 still works the claw. Leaving
  * debug mode puts the lift back on its level, so expect it to move.
  *
  * Autonomous: update() only runs in driver control, so routines move the
- * claw and the side piston with setClawClosed() and setExtended(), and the lift
+ * claw with setClawClosed(), and the lift
  * with setLiftLevel() and setLiftDeg(), and setAutoClaw() is clawSpeed and
  * autoClaw's toggle. The lift runs its PID loop on a task
  * of its own (startLift()), so a routine can send it up and drive on while
  * it climbs, then waitForLift() before scoring. Driver control carries on
- * with the claw, the side piston, and the lift's goal and level wherever
+ * with the claw and the lift's goal and level wherever
  * autonomous left them. Only driver control creeps onto the bottom switch
  * and zeroes the encoders there: in autonomous the lift comes down to the
  * bottom on its loop alone, to where the encoders put it.
@@ -185,7 +161,7 @@ namespace robot::macros {
 void initialize();
 
 /// Call every opcontrol() loop tick, right after controller.update(). Reads
-/// the controller and drives the lift, the claw and the side piston, and sets
+/// the controller and drives the lift and the claw, and sets
 /// the controller screen's lines 0 and 2; opcontrol() flushes the screen once
 /// at the end of the tick.
 void update(sapphirelib::input::Controller& controller);
@@ -220,7 +196,7 @@ void setDebug(bool on);
 /// from any task.
 bool debug();
 
-// --- The claw and the side piston, for autonomous ---
+// --- The claw, for autonomous ---
 //
 // Each moves its piston now, since update() isn't running to: for autonomous
 // routines, and for anything else that runs while it isn't (X+UP's routines).
@@ -236,14 +212,14 @@ void setClawClosed(bool closed);
 /// Whether the claw is closed, or about to be: what it was last told.
 bool clawClosed();
 
-/// Sends each valve (the claw, both side toggles) the state the macros have it
+/// Sends the claw's valve the state the macros have it
 /// in, setting its port up again only if the brain doesn't have it as an
 /// output (Piston::resend()). update() also resends every valve every tick,
 /// so one the brain took low is back within a tick. The pistons are built before initialize(),
 /// and the brain can drop what they send then: a valve whose starting state
 /// is the port's high one would go to its low one once the 3-wire ports come
 /// up (the LEDs' setup, at the end of initialize()), while the macros still
-/// think otherwise. Both start low today (the claw open, the side piston in),
+/// think otherwise. It starts low today (the claw open),
 /// so this is insurance. main.cpp calls this at the end of initialize() and as
 /// autonomous starts, and update() on driver control's first tick after any
 /// gap. Safe from any task.
@@ -307,32 +283,11 @@ void setAutoClaw(bool on, std::optional<std::int32_t> grabMm = std::nullopt);
 /// Whether setAutoClaw()'s mode is on. Safe from any task.
 bool autoClaw();
 
-/// The two side toggles: left on H, right on G (config.hpp).
-enum class Side : std::uint8_t { left, right };
-
-/// Pushes both side toggles out (true) or pulls them in (false), as Y does.
-/// Their auto pulses don't run in autonomous (see Side toggles).
-void setExtended(bool out);
-
-/// Pushes one side toggle out (true) or pulls it in (false), leaving the
-/// other where it is:
-///
-///   macros::setExtended(macros::Side::left, true);   // just the left one out
-///   macros::setExtended(macros::Side::right, false); // the right one in
-void setExtended(Side side, bool out);
-
-/// Whether either side toggle is out, or about to be: what Y or
-/// setExtended() last told them, not an auto pulse.
-bool extended();
-
-/// Whether one side toggle is out, or about to be, as extended() above.
-bool extended(Side side);
-
 // --- The lift, for autonomous ---
 //
 // Each returns at once while the lift's task (startLift()) drives it, so the
 // routine can drive on meanwhile; waitForLift() waits for it to get there.
-// Like the claw and the side piston: call them from the task running the
+// Like the claw: call them from the task running the
 // routine, never while update() runs on another task, which would override
 // them on its next tick anyway.
 //

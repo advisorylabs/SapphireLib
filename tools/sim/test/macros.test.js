@@ -1,4 +1,4 @@
-// Tests for js/macros.js, the simulator's port of the lift, claw and extender calls autonomous
+// Tests for js/macros.js, the simulator's port of the lift and claw calls autonomous
 // routines make (include/robot/macros.hpp): the numbers src/robot/macros.cpp would give, and the
 // Pins going where the claw puts them. Run: node --test tools/sim/test/*.test.js
 'use strict';
