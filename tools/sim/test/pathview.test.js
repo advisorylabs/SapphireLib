@@ -313,29 +313,6 @@ test('Paste C++ reads every path a routine has: autons.cpp\'s, which plans with 
   }
 });
 
-test('the simulator\'s Triple Pin (points) drives autons.cpp\'s triplePinPoints() numbers', () => {
-  // routines.js's TRIPLE_PIN against the routine's calls in autons.cpp: change one, change both
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const { TRIPLE_PIN } = require('../js/routines.js');
-  const source = fs.readFileSync(path.join(__dirname, '../../../src/robot/autons.cpp'), 'utf8');
-  const body = source.slice(source.indexOf('void triplePinPoints() {'));
-  const routine = body.slice(0, body.indexOf('\n}\n'));
-  const num = '(-?[\\d.]+)';
-  const calls = (name) => [...routine.matchAll(new RegExp(`\\b${name}\\(${num}(?:, ${num})?(?:, ${num})?`, 'g'))]
-    .map((m) => m.slice(1).filter((v) => v !== undefined).map(Number));
-  const constant = (name) => Number(source.match(new RegExp(`constexpr double ${name} = ${num};`))[1]);
-  const s = TRIPLE_PIN.start;
-  assert.deepEqual(calls('setPose')[0], [s.xIn, s.yIn, s.headingDeg]);
-  assert.deepEqual([constant('kGoalXIn'), constant('kGoalYIn')], [TRIPLE_PIN.goal.xIn, TRIPLE_PIN.goal.yIn]);
-  const at = (p) => [p.xIn, p.yIn];
-  assert.deepEqual(calls('moveToPoint'), [at(TRIPLE_PIN.aboveGoal)]);
-  assert.deepEqual(calls('driveTo'), [at(TRIPLE_PIN.belowGoal)]);
-  assert.deepEqual(calls('ontoPin'), [at(TRIPLE_PIN.secondPin), at(TRIPLE_PIN.thirdPin)]);
-  assert.deepEqual(calls('backTo'), [at(TRIPLE_PIN.afterSecondPin)]);
-  assert.deepEqual(calls('offGoalTo'), [at(TRIPLE_PIN.afterL1), at(TRIPLE_PIN.afterL2), at(TRIPLE_PIN.afterL3)]);
-});
-
 test('a lone path pasted with other constants keeps its actions; several paths come in without', () => {
   const doc = P.fromSections(SMALL, 'left rush');
   P.setAction(doc, 1, 'claw', 'open');

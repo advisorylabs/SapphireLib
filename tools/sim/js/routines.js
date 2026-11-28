@@ -56,13 +56,14 @@
     homeFromSwerve: [{ waypoints: [{ xIn: -40, yIn: -20 }, { xIn: -48, yIn: -60, headingDeg: 0 }] }],
   };
 
-  // --- Triple Pin on points: autons.cpp's triplePinPoints() ----------------------------------------
+  // --- Triple Pin on points: autons.cpp's former triplePinPoints() ---------------------------------
   //
   // Three Pins stacked on the alliance Goal by the left wall, at (-47.09, -23.55), "the goal": the
   // preload at L1 from the north, the Pin standing at (-23.55, -23.55) at L2 from the east, and the
   // one at (-47.09, -47.09) at L3 from the south. Every drive is a turn to face where it goes and a
   // straight drive there (turnToPoint(), moveToPoint()), as autons.cpp's triplePin() drives, so each
-  // stop is a point to change in TRIPLE_PIN (autons.cpp's triplePinPoints() has the same numbers).
+  // stop is a point to change in TRIPLE_PIN. autons.cpp dropped triplePinPoints() for the hand-tuned
+  // triplePin(), so nothing on the robot mirrors these numbers now.
   // The goal and the two Pins are where field.js has them (the manual's Appendix A): ontoGoal() and
   // ontoPin() take one and work out where the robot stops for it, facing it.
   //
@@ -129,7 +130,7 @@
   const kPinCreepMs = 600;
   const kPinCreepAfterGrabMs = 125;
 
-  // autons.cpp's triplePinPoints(), point for point
+  // autons.cpp's former triplePinPoints(), point for point
   const TRIPLE_PIN = {
     start: { xIn: -60.6, yIn: -5, headingDeg: 90 },
     // the field's (field.js, the manual's Appendix A)
@@ -462,7 +463,7 @@
     {
       id: 'triplePin',
       name: 'Triple Pin (points)',
-      description: 'autons.cpp\'s triplePinPoints(): three Pins stacked on the alliance Goal by the left wall, every ' +
+      description: 'autons.cpp\'s former triplePinPoints(): three Pins stacked on the alliance Goal by the left wall, every ' +
         'drive a turn to face a point and a straight drive to it (turnToPoint(), moveToPoint()), with the lift, the ' +
         'claw and autoClaw, the last third onto each Pin at autoClaw speed. Odometry alone: no wall resets, MCL off, ' +
         'as on the robot.',

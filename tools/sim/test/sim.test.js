@@ -416,7 +416,7 @@ test('blocked by the defender, the plan waits, and the motion still finishes', (
   assert.ok(run.sim.errors().corrected < 1.0);
 });
 
-// --- Triple Pin (points): autons.cpp's triplePinPoints() ---
+// --- Triple Pin (points): autons.cpp's former triplePinPoints() ---
 
 const A = require('../js/auton.js');
 const F = require('../js/field.js');

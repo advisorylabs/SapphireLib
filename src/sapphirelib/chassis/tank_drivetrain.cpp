@@ -52,6 +52,16 @@ SideVolts capSides(double leftVolts, double rightVolts, double maxVolts) {
     return {leftVolts * ceiling / largest, rightVolts * ceiling / largest};
 }
 
+// volts raised to at least minVolts toward the error, braking or not, until the motion has got
+// within its threshold (reached, as of the tick before: the tick it gets there still sends
+// minVolts, which a chained motion leaves running into the next). See ExitConditions::minVolts
+double keepSpeed(double volts, double error, double minVolts, bool reached) {
+    if (reached || !(minVolts > 0.0) || (volts * error > 0.0 && std::fabs(volts) >= minVolts)) {
+        return volts;
+    }
+    return std::copysign(minVolts, error);
+}
+
 // how long the error must stay within threshold: no time at all for a chained motion, which ends
 // on the first tick it's there (see ExitConditions::chain)
 template <class Exit> std::uint32_t settleMs(const Exit& exit) {
@@ -198,16 +208,20 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
-    // whether the push floor is off, see pushFloorReached()
+    // whether the push floor is off, see pushFloorReached(); whether it has been within its
+    // threshold yet, see keepSpeed()
     bool reached = false;
+    bool everReached = false;
 
     while (true) {
         const double traveledInches = degreesToInches(sideAverageDegrees() - startDegrees);
         const double error = inches - traveledInches;
         reached = pushFloorReached(reached, error, exit.errorThreshold);
 
-        const double output = withPushFloor(drivePID_.update(inches, traveledInches), error,
-                                            config_.minForwardVolts, reached);
+        const double output = keepSpeed(withPushFloor(drivePID_.update(inches, traveledInches),
+                                                      error, config_.minForwardVolts, reached),
+                                        error, exit.minVolts, everReached);
+        everReached = everReached || std::fabs(error) <= exit.errorThreshold;
 
         double correction = 0.0;
         if (config_.headingCorrectionKP != 0.0) {
@@ -254,8 +268,10 @@ motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitCondit
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorDeg = 0.0;
-    // whether the push floor is off, see pushFloorReached()
+    // whether the push floor is off, see pushFloorReached(); whether it has been within its
+    // threshold yet, see keepSpeed()
     bool reached = false;
+    bool everReached = false;
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
@@ -263,8 +279,10 @@ motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitCondit
 
         // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
         // as the measurement. derivativeOnMeasurement must stay false for this
-        const double output =
-            withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached);
+        const double output = keepSpeed(
+            withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached), error,
+            exit.minVolts, everReached);
+        everReached = everReached || std::fabs(error) <= exit.errorThreshold;
 
         const SideVolts sides = capSides(output, -output, exit.maxVolts);
         setSideVoltages(sides.left, sides.right);
@@ -321,8 +339,10 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
     // whether a forced direction has given way to the shorter one (see kFreeSteerRadiusIn).
     // Latched until a bump takes it twice as far out, so it doesn't flap at the edge
     bool freeSteering = false;
-    // whether the push floor is off, see pushFloorReached()
+    // whether the push floor is off, see pushFloorReached(); whether it has been within its
+    // threshold yet, see keepSpeed()
     bool reached = false;
+    bool everReached = false;
 
     while (true) {
         const odom::Pose pose = odometry.getPose();
@@ -349,8 +369,11 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
         const double alignment = std::max(0.0, std::cos(steer.headingErrorDeg * kDegToRad));
         reached = pushFloorReached(reached, distanceIn, exit.errorThreshold);
         const double floorVolts = alignment * config_.minForwardVolts;
-        const double drive = withPushFloor(alignment * drivePID_.update(distanceIn, 0.0),
-                                           distanceIn, floorVolts, reached);
+        const double drive =
+            withPushFloor(alignment * keepSpeed(drivePID_.update(distanceIn, 0.0), distanceIn,
+                                                exit.minVolts, everReached),
+                          distanceIn, floorVolts, reached);
+        everReached = everReached || distanceIn <= exit.errorThreshold;
         const double forwardOutput = steer.direction * drive;
         const double turnOutput = turnPID_.update(steer.headingErrorDeg, 0.0);
 
@@ -399,9 +422,11 @@ motion::MotionResult TankDrivetrain::moveToPose(double xIn, double yIn, double h
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
     double finalErrorIn = 0.0;
-    // whether position's and the final turn's push floors are off, see pushFloorReached()
+    // whether position's and the final turn's push floors are off, see pushFloorReached();
+    // whether the position has been within its threshold yet, see keepSpeed()
     bool positionReached = false;
     bool headingReached = false;
+    bool positionEverReached = false;
 
     while (true) {
         const odom::Pose pose = odometry.getPose();
@@ -417,11 +442,13 @@ motion::MotionResult TankDrivetrain::moveToPose(double xIn, double yIn, double h
         // drives, the turn is steering and the drive moves it
         positionReached =
             pushFloorReached(positionReached, step.distanceIn, exit.positionErrorThresholdIn);
-        const double drive =
-            withPushFloor(step.driveScale * drivePID_.update(step.driveErrorIn, 0.0),
-                          step.driveErrorIn,
-                          step.turning ? 0.0 : step.driveScale * config_.minForwardVolts,
-                          positionReached);
+        const double drive = withPushFloor(
+            step.driveScale * keepSpeed(drivePID_.update(step.driveErrorIn, 0.0), step.driveErrorIn,
+                                        exit.minVolts, positionEverReached),
+            step.driveErrorIn, step.turning ? 0.0 : step.driveScale * config_.minForwardVolts,
+            positionReached);
+        positionEverReached =
+            positionEverReached || step.distanceIn <= exit.positionErrorThresholdIn;
         const double forwardOutput = step.direction * drive;
         double turnOutput = turnPID_.update(step.turnErrorDeg, 0.0);
         if (step.turning) {
