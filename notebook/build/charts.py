@@ -35,7 +35,21 @@ def data(name):
         return json.load(f)
 
 
+def fit_boxes(fig):
+    """Shrink each boxed label until it sits inside its box with a margin (never below 5 pt)."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for ax in fig.axes:
+        for label, w, h in getattr(ax, '_boxed', []):
+            while label.get_fontsize() > 5:
+                box_ = label.get_window_extent(renderer).transformed(ax.transData.inverted())
+                if box_.width <= w * 0.9 and box_.height <= h * 0.86:
+                    break
+                label.set_fontsize(label.get_fontsize() - 0.25)
+
+
 def save(fig, name):
+    fit_boxes(fig)
     fig.savefig(os.path.join(IMG, name + '.png'), dpi=200, bbox_inches='tight', pad_inches=0.06, facecolor='white')
     plt.close(fig)
 
@@ -51,8 +65,11 @@ def blank(w, h, xlim, ylim):
 
 def box(ax, x, y, w, h, text, fill='#E3F2FD', edge='#000000', size=9, bold=False, ink='#000000'):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle='round,pad=0.02,rounding_size=0.08', fc=fill, ec=edge, lw=1))
-    ax.text(x + w / 2, y + h / 2, text, ha='center', va='center', fontsize=size, color=ink,
-            fontweight='bold' if bold else 'normal', linespacing=1.25)
+    label = ax.text(x + w / 2, y + h / 2, text, ha='center', va='center', fontsize=size, color=ink,
+                    fontweight='bold' if bold else 'normal', linespacing=1.25)
+    if not hasattr(ax, '_boxed'):
+        ax._boxed = []
+    ax._boxed.append((label, w, h))
 
 
 def arrow(ax, a, b, text=None, color='#000000', size=8, lw=1.3, rad=0.0, off=(0, 0.12)):
@@ -63,53 +80,18 @@ def arrow(ax, a, b, text=None, color='#000000', size=8, lw=1.3, rad=0.0, off=(0,
 
 
 # ---------------------------------------------------------------- Gantt charts
+#
+# Drawn like the team's monthly Gantt charts (notebook page A-4): a title cell, lettered sections on grey rows,
+# sub-rows under each, and cells filled with the colour of the notebook header that work belongs to. The monthly
+# charts have a column per day; these cover five months, so each column is a week.
 
-def gantt(name, rows, start, end, title, planned=None, note=None):
-    """rows / planned: [(label, date0, date1, color)]. Planned bars are drawn hollow above the actual ones."""
-    labels = [r[0] for r in rows]
-    fig, ax = plt.subplots(figsize=(7.9, 0.36 * len(rows) + 1.25))
-    for i, (label, d0, d1, color) in enumerate(rows):
-        y = len(rows) - 1 - i
-        if planned and planned.get(label):
-            p0, p1 = planned[label]
-            ax.barh(y + 0.22, mdates.date2num(p1) - mdates.date2num(p0), left=mdates.date2num(p0), height=0.26,
-                    color='white', edgecolor='#000000', hatch='////', linewidth=0.8)
-        if d0 is not None:
-            ax.barh(y - (0.12 if planned else 0), mdates.date2num(d1) - mdates.date2num(d0) + 1, left=mdates.date2num(d0),
-                    height=0.36 if planned else 0.6, color=color, edgecolor='#000000', linewidth=0.8)
-    ax.set_yticks(range(len(rows)))
-    ax.set_yticklabels(labels[::-1], fontsize=9.5)
-    ax.set_xlim(mdates.date2num(start), mdates.date2num(end))
-    ax.xaxis.set_major_locator(mdates.MonthLocator())
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%b 1'))
-    ax.xaxis.set_minor_locator(mdates.WeekdayLocator(byweekday=mdates.MO))
-    ax.xaxis.tick_top()
-    ax.grid(axis='y', visible=False)
-    ax.grid(axis='x', which='major', color='#999999', linewidth=1)
-    ax.grid(axis='x', which='minor', color='#E5E5E5', linewidth=0.6)
-    ax.tick_params(axis='y', length=0)
-    ax.spines['left'].set_visible(False)
-    ax.spines['bottom'].set_visible(False)
-    ax.set_title(title, pad=22)
-    if planned:
-        ax.barh([-5], [0], color='white', edgecolor='#000000', hatch='////', label='Planned on 06/15')
-        ax.barh([-5], [0], color='#888888', edgecolor='#000000', label='What actually happened')
-        ax.set_ylim(-0.6, len(rows) - 0.4)
-        ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.02), ncol=2, fontsize=9)
-    if note:
-        fig.text(0.5, -0.04 if planned else 0.0, note, ha='center', fontsize=8.5, style='italic', color='#444444')
-    save(fig, name)
-
-
-BLOCK_COLORS = {
-    'Research and decision': '#FF00FF',
-    'Core control: PID + chassis': '#4A86E8',
-    'Odometry + pose motions': '#4A86E8',
-    'Brain GUI + autotuners': '#00B050',
-    'Asterisk drive, macros, telemetry': '#FF9900',
-    'Monte Carlo localization': '#9900FF',
-    'Competition robot + autons': '#000000',
-}
+PHASES = ['Research and decision', 'Core control: PID + chassis', 'Odometry + pose motions', 'Brain GUI + autotuners',
+          'Asterisk drive, macros, telemetry', 'Monte Carlo localization', 'Competition robot + autons']
+SUBS = [('Research', '#FF00FF'), ('Brainstorm', '#FF9900'), ('Design and Prototype', '#FFFF00'), ('Program', '#00FF00'),
+        ('Test', '#FFFFFF')]
+SUB_OF = {'Identify the Problem': 0, 'Research': 0, 'Brainstorm and Pick Best Solution': 1, 'CAD/Design and Prototype': 2,
+          'Programming': 3, 'Robot Iterations': 3, 'Build': 3, 'Test': 4}
+GENERAL = ('Planning and Gantt charts', '#4A86E8')
 
 PLAN = {
     'Research and decision': (dt.date(2026, 6, 1), dt.date(2026, 6, 15)),
@@ -120,31 +102,126 @@ PLAN = {
     'Competition robot + autons': (dt.date(2026, 8, 24), dt.date(2026, 9, 11)),
 }
 
+WEEK0 = dt.date(2026, 6, 1)  # a Monday
+WEEKS = 24                   # through the week of 11/09
 
-def gantts(blocks, mid_date=None, final_date=None):
-    """blocks: {name: (first page date, last page date)} in order; mid_date: the progress-check page's date."""
-    start, end = dt.date(2026, 5, 29), dt.date(2026, 11, 16)
-    if not blocks:
-        return
-    order = list(BLOCK_COLORS)
-    plan_rows = [(n, PLAN[n][0], PLAN[n][1], BLOCK_COLORS[n]) for n in order if n in PLAN]
-    gantt('gantt_plan', plan_rows, start, dt.date(2026, 10, 5), 'SapphireLib plan, made 06/15/26',
-          note='One bar per roadmap phase. Light vertical lines are Mondays.')
-    mid_cut = mid_date or dt.date(2026, 9, 1)
-    mid_rows = []
-    for n in order:
-        if n not in blocks:
+
+def week_of(day):
+    return (day - WEEK0).days // 7
+
+
+def plan_cells():
+    """{(section, sub-row, week)} the 06/15 plan fills. Section 0 is General; phases are 1..7."""
+    cells = {(0, 0, 0), (0, 0, 2)}
+    for name, (d0, d1) in PLAN.items():
+        sec = PHASES.index(name) + 1
+        w0, w1 = week_of(d0), week_of(d1)
+        if sec == 1:
+            cells |= {(1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 2), (1, 2, 2)}
             continue
-        d0, d1 = blocks[n]
-        if d0 > mid_cut:
-            mid_rows.append((n, None, None, BLOCK_COLORS[n]))
+        for w in range(w0, w1 + 1):
+            cells.add((sec, 3, w))
+        cells.add((sec, 4, w1))
+    return cells
+
+
+def actual_cells(pages, cut):
+    cells = set()
+    for day, block, category in pages:
+        if day > cut:
+            continue
+        if category in ('Monthly Gantt Charts', 'Team Management'):
+            cells.add((0, 0, week_of(day)))
         else:
-            mid_rows.append((n, d0, min(d1, mid_cut), BLOCK_COLORS[n]))
-    gantt('gantt_mid', mid_rows, start, dt.date(2026, 10, 5), 'Plan against progress on %s' % mid_cut.strftime('%m/%d/%y'), planned=PLAN)
+            cells.add((PHASES.index(block) + 1, SUB_OF[category], week_of(day)))
+    return cells
+
+
+def gantt_grid(name, title, cells, boxes=None, cut_week=None, note=''):
+    LABEL_ID, LABEL, ROW, HEAD = 0.36, 2.0, 0.158, 0.23
+    colw = (7.9 - LABEL_ID - LABEL) / WEEKS
+    sections = [('General', [GENERAL])] + [(p, SUBS) for p in PHASES]
+    rows = sum(1 + len(subs) for _, subs in sections)
+    height = 2 * HEAD + rows * ROW
+    fig, ax = plt.subplots(figsize=(7.9, height + 0.62))
+    ax.set_xlim(0, 7.9)
+    ax.set_ylim(-0.36, height + 0.26)
+    ax.axis('off')
+    x0 = LABEL_ID + LABEL
+    top = height
+
+    def cell(x, y, w, h, fc='#FFFFFF', ec='#BDBDBD', lw=0.5, hatch=None, z=1):
+        ax.add_patch(Rectangle((x, y), w, h, fc=fc, ec=ec, lw=lw, hatch=hatch, zorder=z))
+
+    ax.text(3.95, top + 0.12, title, ha='center', va='center', fontsize=10.5, fontweight='bold')
+    # header: the team cell, then months over week-start dates
+    cell(0, top - 2 * HEAD, x0, 2 * HEAD, ec='#000000', lw=1.4)
+    ax.text(x0 / 2, top - HEAD, 'Hitmen ~ 96671H', ha='center', va='center', fontsize=11, fontweight='bold')
+    month_start = {}
+    for w in range(WEEKS):
+        day = WEEK0 + dt.timedelta(days=7 * w)
+        month_start.setdefault(day.strftime('%B'), w)
+        cell(x0 + w * colw, top - 2 * HEAD, colw, HEAD)
+        ax.text(x0 + (w + 0.5) * colw, top - 1.5 * HEAD, str(day.day), ha='center', va='center', fontsize=7)
+    months = list(month_start.items()) + [('', WEEKS)]
+    for (month, w), (_, w_next) in zip(months, months[1:]):
+        cell(x0 + w * colw, top - HEAD, (w_next - w) * colw, HEAD, ec='#000000', lw=1.0)
+        ax.text(x0 + (w + w_next) / 2 * colw, top - HEAD / 2, month if w_next - w >= 4 else month[:3],
+                ha='center', va='center', fontsize=8.5, fontweight='bold')
+
+    y = top - 2 * HEAD
+    for si, (section, subs) in enumerate(sections):
+        letter = chr(ord('A') + si)
+        y -= ROW
+        cell(0, y, 7.9, ROW, fc='#CCCCCC', ec='#000000', lw=0.8)
+        ax.text(LABEL_ID / 2, y + ROW / 2, letter, ha='center', va='center', fontsize=7.5, fontweight='bold')
+        ax.text(LABEL_ID + 0.05, y + ROW / 2, section.replace('Asterisk drive, macros', 'Asterisk, macros'),
+                ha='left', va='center', fontsize=7.5, fontweight='bold')
+        if boxes and section in boxes:
+            w0, w1 = week_of(boxes[section][0]), week_of(boxes[section][1])
+            cell(x0 + w0 * colw + 0.012, y + 0.018, (w1 - w0 + 1) * colw - 0.024, ROW - 0.036, fc='#FFFFFF', ec='#000000', lw=1.6, z=3)
+        for bi, (label, colour) in enumerate(subs):
+            y -= ROW
+            cell(0, y, x0, ROW)
+            ax.text(LABEL_ID / 2, y + ROW / 2, '%s%d' % (letter, bi + 1), ha='center', va='center', fontsize=7)
+            ax.text(LABEL_ID + 0.05, y + ROW / 2, label, ha='left', va='center', fontsize=7.3)
+            for w in range(WEEKS):
+                on = (si, bi, w) in cells
+                test = on and colour == '#FFFFFF'
+                cell(x0 + w * colw, y, colw, ROW, fc=colour if on else '#FFFFFF',
+                     ec='#000000' if test else '#D5D5D5', lw=0.6 if test else 0.4, hatch='////' if test else None, z=2 if on else 1)
+    bottom = y
+    # heavy lines: the frame, the label column, and each month
+    ax.add_patch(Rectangle((0, bottom), 7.9, top - bottom, fc='none', ec='#000000', lw=1.8, zorder=5))
+    ax.plot([x0, x0], [bottom, top], color='#000000', lw=1.6, zorder=5)
+    for month, w in list(month_start.items())[1:]:
+        ax.plot([x0 + w * colw] * 2, [bottom, top], color='#000000', lw=1.4, zorder=5)
+    if cut_week is not None and cut_week < WEEKS - 1:
+        ax.add_patch(Rectangle((x0 + (cut_week + 1) * colw, bottom), (WEEKS - cut_week - 1) * colw, top - 2 * HEAD - bottom,
+                               fc='#FFFFFF', ec='none', alpha=0.0, zorder=4))
+    # colour key, as on notebook page A-1
+    kx = 0.05
+    for label, colour in SUBS + [GENERAL]:
+        ax.add_patch(Rectangle((kx, bottom - 0.2), 0.16, 0.11, fc=colour, ec='#000000', lw=0.6,
+                               hatch='////' if colour == '#FFFFFF' else None))
+        ax.text(kx + 0.21, bottom - 0.145, label, va='center', fontsize=7)
+        kx += 0.42 + 0.062 * len(label)
+    if note:
+        ax.text(0.05, bottom - 0.32, note, va='center', fontsize=7, style='italic', color='#333333')
+    save(fig, name)
+
+
+def gantts(pages=(), mid_date=None, final_date=None):
+    """pages: [(date, block, header category)] for every page of the section."""
+    week_note = 'Each column is one week, labelled with its Monday. Colours match the notebook\'s page headers.'
+    gantt_grid('gantt_plan', 'SapphireLib plan, made 06/15/26', plan_cells(), note=week_note)
+    box_note = 'Colour = weeks we actually worked on it. Black box on a grey row = the weeks the 06/15 plan gave that phase.'
+    mid_cut = mid_date or dt.date(2026, 8, 21)
+    gantt_grid('gantt_mid', 'Plan against progress on %s' % mid_cut.strftime('%m/%d/%y'),
+               actual_cells(pages, mid_cut), boxes=PLAN, note=box_note)
     final_cut = final_date or dt.date(2026, 11, 11)
-    final_rows = [(n, blocks[n][0], min(blocks[n][1], final_cut), BLOCK_COLORS[n]) for n in order if n in blocks]
-    gantt('gantt_final', final_rows, start, end,
-          'Plan against what happened, 06/01/26 to %s' % final_cut.strftime('%m/%d/%y'), planned=PLAN)
+    gantt_grid('gantt_final', 'Plan against what happened, 06/01/26 to %s' % final_cut.strftime('%m/%d/%y'),
+               actual_cells(pages, final_cut), boxes=PLAN, note=box_note)
 
 
 # ---------------------------------------------------------------- diagrams
@@ -170,24 +247,25 @@ def architecture():
 
 
 def pid_loop():
-    fig, ax = blank(7.9, 2.5, (0, 10), (0, 3.2))
-    box(ax, 0.1, 1.3, 1.25, 0.7, 'Target\n(24 in)', '#FFF9C4', bold=True)
-    box(ax, 1.9, 1.3, 1.1, 0.7, 'Error =\ntarget - now', '#FFFFFF')
-    box(ax, 3.55, 2.35, 1.9, 0.6, 'P: how far off now', '#FFCDD2')
-    box(ax, 3.55, 1.35, 1.9, 0.6, 'I: how long it has been off', '#C8E6C9')
-    box(ax, 3.55, 0.35, 1.9, 0.6, 'D: how fast it is closing', '#BBDEFB')
-    box(ax, 6.0, 1.3, 1.25, 0.7, 'Add up,\nlimit + slew', '#FFFFFF')
-    box(ax, 7.8, 1.3, 1.1, 0.7, 'Motors\n(volts)', '#E0E0E0', bold=True)
-    box(ax, 7.8, 0.1, 1.1, 0.6, 'Sensors', '#E0E0E0')
-    arrow(ax, (1.35, 1.65), (1.9, 1.65))
-    for y in (2.65, 1.65, 0.65):
-        arrow(ax, (3.0, 1.65), (3.55, y))
-        arrow(ax, (5.45, y), (6.0, 1.65))
-    arrow(ax, (7.25, 1.65), (7.8, 1.65))
-    arrow(ax, (8.35, 1.3), (8.35, 0.7))
-    ax.plot([7.8, 2.45, 2.45], [0.4, 0.4, 1.3], color='#000000', lw=1.3)
-    arrow(ax, (2.45, 1.2), (2.45, 1.3))
-    ax.text(5.1, 0.12, 'where the robot is now, every 10 ms', fontsize=8, ha='center', color='#444444')
+    fig, ax = blank(7.9, 2.75, (0, 10), (0, 3.5))
+    mid = 1.95
+    box(ax, 0.1, mid - 0.4, 1.2, 0.8, 'Target\n(24 in)', '#FFF9C4', bold=True)
+    box(ax, 1.8, mid - 0.4, 1.35, 0.8, 'Error =\ntarget - now', '#FFFFFF')
+    rows = [(2.85, 'P: how far off it is now', '#FFCDD2'), (mid - 0.275, 'I: how long it has been off', '#C8E6C9'),
+            (0.8, 'D: how fast it is closing', '#BBDEFB')]
+    for y, text, fill in rows:
+        box(ax, 3.65, y, 2.5, 0.55, text, fill)
+        arrow(ax, (3.15, mid), (3.65, y + 0.275))
+        arrow(ax, (6.15, y + 0.275), (6.65, mid))
+    box(ax, 6.65, mid - 0.4, 1.35, 0.8, 'Add up,\nlimit + slew', '#FFFFFF')
+    box(ax, 8.5, mid - 0.4, 1.3, 0.8, 'Motors\n(volts)', '#E0E0E0', bold=True)
+    box(ax, 8.5, 0.05, 1.3, 0.55, 'Sensors', '#E0E0E0')
+    arrow(ax, (1.3, mid), (1.8, mid))
+    arrow(ax, (8.0, mid), (8.5, mid))
+    arrow(ax, (9.15, mid - 0.4), (9.15, 0.6))
+    ax.plot([8.5, 2.47, 2.47], [0.32, 0.32, mid - 0.5], color='#000000', lw=1.3)
+    arrow(ax, (2.47, mid - 0.5), (2.47, mid - 0.4))
+    ax.text(5.4, 0.12, 'where the robot is now, measured every 10 ms', fontsize=8, ha='center', color='#444444')
     save(fig, 'pid_loop')
 
 
@@ -243,23 +321,26 @@ def joystick_curve():
 
 
 def odom_diagram():
-    fig, ax = blank(3.6, 3.3, (-3.2, 3.6), (-2.6, 3.6))
+    fig, ax = blank(3.6, 3.5, (-4.4, 4.2), (-3.6, 4.0))
     ax.add_patch(Rectangle((-1.5, -1.8), 3.0, 3.6, fc='#ECEFF1', ec='#000000', lw=1.2))
-    ax.add_patch(Circle((0, 0), 0.09, fc='#000000'))
-    ax.text(0.15, -0.35, 'tracking\ncenter', fontsize=7.5)
-    ax.add_patch(Rectangle((-1.0, -0.45), 0.22, 0.9, fc=BLUE, ec='#000000'))
-    ax.text(-1.05, 0.6, 'vertical\nwheel', fontsize=7.5, ha='center', color=BLUE)
-    ax.add_patch(Rectangle((-0.45, -1.35), 0.9, 0.22, fc=ORANGE, ec='#000000'))
-    ax.text(0.95, -1.3, 'horizontal\nwheel', fontsize=7.5, ha='center', color=ORANGE)
-    ax.annotate('', xy=(-0.89, 0), xytext=(0, 0), arrowprops=dict(arrowstyle='<->', color='#000000', lw=1))
-    ax.text(-0.45, 0.12, 'offset', fontsize=7.5, ha='center')
-    ax.annotate('', xy=(0, -1.24), xytext=(0, 0), arrowprops=dict(arrowstyle='<->', color='#000000', lw=1))
-    ax.text(0.34, -0.8, 'offset', fontsize=7.5, ha='center')
-    ax.add_patch(FancyArrowPatch((0, 1.8), (0, 3.1), arrowstyle='-|>', mutation_scale=14, color='#000000', lw=2))
-    ax.text(0.15, 2.6, 'forward', fontsize=8)
-    t = np.linspace(math.radians(200), math.radians(140), 40)
-    ax.plot(2.9 * np.cos(t) + 0.0, 2.9 * np.sin(t), color=RED, lw=1.5, ls='--')
-    ax.text(-3.1, 1.9, 'when the robot\nturns, each wheel\nrolls along an arc\nthat is not travel', fontsize=7.5, color=RED)
+    ax.add_patch(Circle((0.35, 0.2), 0.09, fc='#000000'))
+    ax.add_patch(Rectangle((-1.05, -0.25), 0.22, 0.9, fc=BLUE, ec='#000000'))
+    ax.add_patch(Rectangle((-0.1, -1.35), 0.9, 0.22, fc=ORANGE, ec='#000000'))
+    ax.annotate('', xy=(-0.83, 0.2), xytext=(0.35, 0.2), arrowprops=dict(arrowstyle='<->', color='#000000', lw=1))
+    ax.annotate('', xy=(0.35, -1.13), xytext=(0.35, 0.2), arrowprops=dict(arrowstyle='<->', color='#000000', lw=1))
+    ax.text(-0.25, 0.02, 'offset', fontsize=7, ha='center', va='top')
+    ax.text(0.5, -0.55, 'offset', fontsize=7, ha='left')
+    ax.text(0.3, 0.42, 'tracking\ncenter', fontsize=7, ha='center', va='bottom')
+    ax.annotate('vertical\nwheel', xy=(-1.05, 0.5), xytext=(-3.0, 1.3), fontsize=7.5, color=BLUE, ha='center',
+                arrowprops=dict(arrowstyle='-', color=BLUE, lw=0.8))
+    ax.annotate('horizontal\nwheel', xy=(0.6, -1.35), xytext=(3.0, -0.6), fontsize=7.5, color=ORANGE, ha='center',
+                arrowprops=dict(arrowstyle='-', color=ORANGE, lw=0.8))
+    ax.add_patch(FancyArrowPatch((0, 1.8), (0, 3.0), arrowstyle='-|>', mutation_scale=14, color='#000000', lw=2))
+    ax.text(0.2, 2.5, 'forward', fontsize=8)
+    t = np.linspace(math.radians(215), math.radians(150), 40)
+    ax.plot(2.6 * np.cos(t), 2.6 * np.sin(t) - 0.6, color=RED, lw=1.5, ls='--')
+    ax.text(0, -3.3, 'When the robot turns, each wheel rolls along an arc\n(red) that is not real travel.', fontsize=7.5,
+            color=RED, ha='center')
     save(fig, 'odom_diagram')
 
 
@@ -534,7 +615,7 @@ def autotuner_charts():
 
 def lookahead_chart():
     d = data('lookahead')
-    fig, axes = plt.subplots(1, 2, figsize=(7.9, 3.0), gridspec_kw={'width_ratios': [1, 1.15]})
+    fig, axes = plt.subplots(1, 2, figsize=(7.9, 3.5), gridspec_kw={'width_ratios': [1, 1.15]})
     ax = axes[0]
     path = np.array(d['path'])
     ax.plot(path[:, 0], path[:, 1], color='#000000', lw=1.2, ls='--', marker='o', ms=3, label='path')
@@ -545,7 +626,7 @@ def lookahead_chart():
     ax.set_aspect('equal')
     ax.set_xlabel('field x (in)')
     ax.set_ylabel('field y (in)')
-    ax.legend(fontsize=7.5, loc='lower left')
+    ax.legend(fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.24), ncol=2)
     ax.set_title('Where the robot drove')
     ax = axes[1]
     Ls = [r['lookaheadIn'] for r in d['rows']]
@@ -562,14 +643,14 @@ def lookahead_chart():
     ax.set_title('Accuracy against smoothness')
     lines = ax.get_legend_handles_labels()[0] + ax2.get_legend_handles_labels()[0]
     labels = ax.get_legend_handles_labels()[1] + ax2.get_legend_handles_labels()[1]
-    ax.legend(lines, labels, fontsize=7.5, loc='upper center')
+    ax.legend(lines, labels, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.24), ncol=1)
     fig.tight_layout()
     save(fig, 'lookahead')
 
 
 def tank_boomerang():
     fig, ax = plt.subplots(figsize=(3.8, 2.5))
-    bars = ax.bar(['Before\n(perfect odometry)', 'After\n(perfect odometry)', 'Before\n(noisy odometry)', 'After\n(noisy odometry)'],
+    bars = ax.bar(['Before fix,\nperfect\nodometry', 'After fix,\nperfect\nodometry', 'Before fix,\nnoisy\nodometry', 'After fix,\nnoisy\nodometry'],
                   [69, 299, 29, 297], color=[ORANGE, BLUE, ORANGE, BLUE])
     for b, v, lab in zip(bars, [69, 299, 29, 297], ['69', '299', '12 to 29', '297+']):
         ax.text(b.get_x() + b.get_width() / 2, v + 5, lab, ha='center', fontsize=8.5)
@@ -586,17 +667,17 @@ def mcl_charts():
     ax.plot([s['t'] for s in d['odom']], [s['e'] for s in d['odom']], color=ORANGE, lw=2, label='odometry alone')
     ax.plot([s['t'] for s in d['mcl']], [s['e'] for s in d['mcl']], color=BLUE, lw=2, label='odometry + MCL')
     ax.axvline(6, color='#000000', ls='--', lw=1)
-    ax.text(6.2, ax.get_ylim()[1] * 0.9, '6 in bump', fontsize=8.5)
+    ax.text(5.8, 5.6, '6 in bump', fontsize=8.5, va='top', ha='right')
     ax.set_xlabel('time into the routine (s)')
     ax.set_ylabel('pose error (in)')
-    ax.legend(fontsize=9, loc='center right')
+    ax.legend(fontsize=9, loc='upper left')
     ax.set_title('Simulated Field tour, worn tracking wheels, bumped at 6 s (seed 1)')
     save(fig, 'drift_series')
 
     fig, ax = plt.subplots(figsize=(7.9, 2.2))
     ax.plot([s['t'] for s in d['odom']], [s['e'] for s in d['odom']], color=ORANGE, lw=2.2)
     ax.axvline(6, color='#000000', ls='--', lw=1)
-    ax.text(6.2, max(s['e'] for s in d['odom']) * 0.85, 'another robot bumps ours 6 in', fontsize=8.5)
+    ax.text(6.3, 4.2, 'another robot bumps\nours 6 in sideways', fontsize=8.5, va='top')
     ax.set_xlabel('time into the routine (s)')
     ax.set_ylabel('pose error (in)')
     ax.set_title('Simulated: how far off odometry gets in one 25 s routine')
@@ -608,11 +689,15 @@ def mcl_charts():
     x = np.arange(len(rows))
     b1 = ax.bar(x - 0.2, [r['odomMean'] for r in rows], 0.4, color=ORANGE, label='odometry alone')
     b2 = ax.bar(x + 0.2, [r['mclMean'] for r in rows], 0.4, color=BLUE, label='odometry + MCL')
-    for bars in (b1, b2):
+    for bars, ha, nudge in ((b1, 'right', 0.16), (b2, 'left', -0.16)):
         for b in bars:
-            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.08, '%.2f' % b.get_height(), ha='center', fontsize=6.8)
+            ax.text(b.get_x() + b.get_width() / 2 + nudge, b.get_height() + 0.07, '%.2f' % b.get_height(), ha=ha, fontsize=6.5)
     ax.set_xticks(x)
-    ax.set_xticklabels(['%s\n%s' % (r['routine'].replace('Field tour', 'Tour').replace('Square laps', 'Laps'), r['condition']) for r in rows], fontsize=7)
+    ax.set_xticklabels([r['routine'].replace('Field tour', 'Tour').replace('Square laps', 'Laps') for r in rows], fontsize=7.5)
+    for g in range(4):
+        ax.text(g * 3 + 1, -0.17, rows[g * 3]['condition'], ha='center', va='top', fontsize=8.5, fontweight='bold',
+                transform=ax.get_xaxis_transform())
+    ax.set_ylim(0, 6.6)
     ax.set_ylabel('mean pose error (in)')
     ax.legend(fontsize=9, loc='upper left')
     ax.set_title('Simulated: mean error from the true pose, average of 5 seeds')
@@ -629,7 +714,7 @@ def mcl_charts():
             ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.03, '%.2f' % b.get_height(), ha='center', fontsize=8.5)
         ax.set_xlabel('particles')
         ax.set_title(title, fontsize=9.5)
-        ax.set_ylim(0, max(r[key] for r in d['rows']) * 1.18)
+        ax.set_ylim(0, max(r[key] for r in d['rows']) * 1.25)
     fig.tight_layout()
     save(fig, 'particle_count')
 
@@ -671,7 +756,7 @@ def claw_chart():
     ax.set_xlabel('robot speed when it reaches the Pin (in/s)')
     ax.set_ylabel('Pins caught (%)')
     ax.set_ylim(-3, 105)
-    ax.legend(fontsize=9, loc='center right')
+    ax.legend(fontsize=8.5, loc='upper center', bbox_to_anchor=(0.5, -0.2), ncol=3)
     ax.set_title('Simulated: 400 grabs at each speed')
     save(fig, 'claw')
 
@@ -682,7 +767,7 @@ def research_next():
     fig, ax = plt.subplots(figsize=(7.9, 2.5))
     bars = ax.bar(labels, vals, color=[BLUE, BLUE, BLUE, GRAY, GRAY], width=0.6)
     for b, v, lab in zip(bars, vals, ['-13 to -15%', '-19.5%', '-30%', 'no help', 'no help']):
-        ax.text(b.get_x() + b.get_width() / 2, v - 2.2 if v < 0 else 1, lab, ha='center', fontsize=9)
+        ax.text(b.get_x() + b.get_width() / 2, v - 1.0 if v < 0 else 1, lab, ha='center', va='top' if v < 0 else 'bottom', fontsize=9)
     ax.set_ylim(-36, 6)
     ax.set_ylabel('change in pose error')
     ax.axhline(0, color='#000000', lw=1)
@@ -718,10 +803,10 @@ def sim_field():
     tr = np.array([[p['x'], p['y']] for p in d['track']])
     ax.plot(tr[:, 0], tr[:, 1], color=BLUE, lw=1.8)
     ax.add_patch(Rectangle((tr[0, 0] - 7.5, tr[0, 1] - 7.5), 15, 15, fc='#CFD8DC', ec='#000000'))
-    ax.text(tr[0, 0], tr[0, 1] - 13, 'start', ha='center', fontsize=8)
+    ax.text(tr[0, 0] + 10, tr[0, 1] + 3, 'start', ha='left', fontsize=8)
     bump = min(d['track'], key=lambda p: abs(p['t'] - 6.0))
     ax.plot(bump['x'], bump['y'], marker='X', ms=10, color=RED, mec='#000000')
-    ax.text(bump['x'] + 5, bump['y'] + 4, 'bump at 6 s', fontsize=8, color=RED)
+    ax.text(bump['x'] - 4, bump['y'] + 7, 'bump at 6 s', fontsize=8, color=RED, ha='right')
     for ex, ey in ((70.25, 20), (20, 70.25)):
         ax.plot([20, ex], [20, ey], color=PURPLE, lw=0.9, ls=':')
     ax.text(0, 73, '12 ft field wall (140.5 in inside)', ha='center', fontsize=8)
@@ -746,8 +831,8 @@ def orbit():
     save(fig, 'orbit')
 
 
-def make_all(blocks, mid_date=None):
-    gantts(blocks, mid_date)
+def make_all(pages=(), mid_date=None, final_date=None):
+    gantts(pages, mid_date, final_date)
     sim_field()
     orbit()
     architecture()
@@ -787,4 +872,4 @@ def make_all(blocks, mid_date=None):
 
 
 if __name__ == '__main__':
-    make_all({})
+    make_all()

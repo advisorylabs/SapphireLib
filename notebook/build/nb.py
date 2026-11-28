@@ -5,7 +5,6 @@ bottom. build() writes the .pptx on the notebook's own page layout and, from
 the same layout pass, a PNG preview of every page (Pillow), since this
 machine has no PowerPoint or LibreOffice to render with.
 """
-import copy
 import os
 import re
 
@@ -17,6 +16,9 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
+
+import codeshot
+import links
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, 'img')
@@ -37,9 +39,11 @@ CATEGORY = {
 
 LEFT, WIDTH = 0.30, 7.90
 TOP = 0.90
-SRC_FLOOR = 10.20
+BOTTOM = 10.14                       # body text may run down to just above the footer
+SRC_X, SRC_Y, SRC_W = 8.25, 4.0, 4.1  # the sources box is parked beside the page, to be formatted later
+CORNER = 1.4                         # the green corner square that marks a programming page
 GAP = 0.10
-BODY_PT, HEAD_PT, TABLE_PT, CODE_PT, SRC_PT = 12.5, 15, 10.5, 9, 9
+BODY_PT, HEAD_PT, TABLE_PT, CODE_PT, SRC_PT = 15, 15, 10.5, 9, 9
 FONT = 'Roboto'
 MONO = 'Courier New'
 
@@ -52,12 +56,12 @@ def H(text, size=HEAD_PT):
     return ('h', text, size)
 
 
-def P(text, size=BODY_PT):
-    return ('p', text, size)
+def P(text, size=None):
+    return ('p', text, BODY_PT)
 
 
-def B(items, size=BODY_PT):
-    return ('b', items, size)
+def B(items, size=None):
+    return ('b', items, BODY_PT)
 
 
 def IMGB(name, w=WIDTH, caption=None):
@@ -68,8 +72,8 @@ def CODE(text, size=CODE_PT):
     return ('code', text.strip('\n'), size)
 
 
-def BOX(text, fill='EFEFEF', size=BODY_PT):
-    return ('box', text, fill, size)
+def BOX(text, fill='EFEFEF', size=None):
+    return ('box', text, fill, BODY_PT)
 
 
 def TABLE(rows, widths=None, fills=None, size=TABLE_PT, bold_first_col=False):
@@ -225,7 +229,7 @@ def block_h(block, width):
         h = img_size(block[1], min(block[2], width))[1]
         return h + (text_h(block[3], 10, width) + 0.03 if block[3] else 0)
     if kind == 'code':
-        return len(block[1].split('\n')) * line_h(block[2]) + 0.14
+        return codeshot.geometry(block[1], block[2], width)[1]
     if kind == 'box':
         return text_h(block[1], block[3], width - 0.24) + 0.16
     if kind == 'table':
@@ -240,63 +244,46 @@ def block_h(block, width):
 
 
 def src_box(page):
-    """(top, height) of the sources box: it grows upward from the footer to fit its text."""
-    h = max(0.42, text_h('**Sources:** ' + page.sources, SRC_PT, 7.05 - 0.16) + 0.1)
-    return SRC_FLOOR - h, h
+    """(top, height) of the sources box beside the page."""
+    h = max(0.42, text_h('**Sources:** ' + page.sources, SRC_PT, SRC_W - 0.16) + 0.1)
+    return SRC_Y, h
 
 
 def page_bottom(page):
-    return src_box(page)[0] - 0.08
+    return BOTTOM
 
 
-def scaled(block, f):
-    """The block with its text f times the size (tables and code a little less), pictures 4% per step."""
-    kind = block[0]
-    if kind in ('h', 'p', 'b'):
-        return (kind, block[1], round(block[2] * f, 2))
-    if kind == 'box':
-        return (kind, block[1], block[2], round(block[3] * f, 2))
-    if kind == 'img':
-        return (kind, block[1], min(WIDTH, block[2] * (0.5 + 0.5 * f)), block[3])
-    if kind == 'table':
-        return block[:4] + (min(12.0, max(9.0, round(block[4] * (0.4 + 0.6 * f), 2))),) + block[5:]
-    if kind == 'code':  # never grown: its longest line is already sized to the page
-        return (kind, block[1], max(8.0, round(block[2] * min(1.0, 0.5 + 0.5 * f), 2)))
-    if kind == 'side':
-        return (kind, block[1], block[2] * min(1.0, 0.5 + 0.5 * f), [scaled(b, f) for b in block[3]], block[4], block[5])
-    return block
-
-
-def fill_out(page):
-    """Grow a page's text toward the notebook's 15 pt body while it still fits, so a short page isn't half empty."""
-    cap = page_bottom(page) - TOP
-    for f in (1.2, 1.16, 1.12, 1.08, 1.04):
-        blocks = [scaled(b, f) for b in page.blocks]
-        if sum(block_h(b, WIDTH) for b in blocks) + GAP * (len(blocks) - 1) <= cap - 0.1:
-            page.blocks = blocks
-            return page
-    return page
+def unstack(blocks, cap):
+    """A picture-beside-text block too tall to sit on a page becomes the picture, then the text, full width."""
+    out = []
+    for b in blocks:
+        if b[0] == 'side' and block_h(b, WIDTH) > cap * 0.62:
+            out.append(('img', b[1], min(b[2] * 1.25, 4.6), b[5]))
+            out.extend(b[3])
+        else:
+            out.append(b)
+    return out
 
 
 def paginate(page):
-    """One page if it fits (shrinking its text down to 88% if that is all it takes), else balanced continuation pages."""
+    """One page if it fits, else balanced continuation pages. Text is never resized: body text is always 15 pt."""
     cap = page_bottom(page) - TOP
-    for f in (1.0, 0.96, 0.92, 0.88):
-        blocks = [scaled(b, f) for b in page.blocks] if f < 1.0 else page.blocks
-        if sum(block_h(b, WIDTH) for b in blocks) + GAP * (len(blocks) - 1) <= cap:
-            page.blocks = blocks
-            return [fill_out(page) if f == 1.0 else page]
-    heights = [block_h(b, WIDTH) for b in page.blocks]
-    n = len(heights)
+    page.blocks = unstack(page.blocks, cap)
+    n = len(page.blocks)
+    seen = {}
 
-    def cost(i, j):  # blocks i..j-1 on one page
-        return sum(heights[i:j]) + GAP * (j - i - 1)
+    def cost(i, j):  # the height blocks i..j-1 take on one page
+        if (i, j) not in seen:
+            seen[(i, j)] = flow(page.blocks[i:j])[1] - TOP
+        return seen[(i, j)]
 
+    if cost(0, n) <= cap:
+        return [page]
     for k in range(2, n + 1):
         # best[c][j]: smallest achievable tallest-page height putting blocks 0..j-1 on c pages
         INF = float('inf')
         best = [[INF] * (n + 1) for _ in range(k + 1)]
-        cut = [[0] * (n + 1) for _ in range(k + 1)]
+        split = [[0] * (n + 1) for _ in range(k + 1)]
         best[0][0] = 0
         for c in range(1, k + 1):
             for j in range(1, n + 1):
@@ -309,32 +296,38 @@ def paginate(page):
                     m = max(best[c - 1][i], h)
                     if m < best[c][j]:
                         best[c][j] = m
-                        cut[c][j] = i
+                        split[c][j] = i
         if best[k][n] < INF:
             cuts = [n]
             j = n
             for c in range(k, 0, -1):
-                j = cut[c][j]
+                j = split[c][j]
                 cuts.append(j)
             cuts.reverse()
             parts = []
             for a, b in zip(cuts, cuts[1:]):
-                part = Page(page.category, page.title if not parts else page.title + ' (continued)', page.blocks[a:b],
-                            page.sources, page.block, page.author, page.key if not parts else None)
-                parts.append(fill_out(part))
+                parts.append(Page(page.category, page.title if not parts else page.title + ' (continued)', page.blocks[a:b],
+                                  page.sources, page.block, page.author, page.key if not parts else None))
             return parts
     raise ValueError('cannot fit page: ' + page.title)
 
 
-def layout(page):
-    """[(block, x, y, w, h)], and the y the page ends at."""
+def flow(blocks):
+    """[(block, x, y, w, h)] top to bottom, and the y they end at. The green corner square is the user's own
+    marker, laid over the page afterward: nothing is moved out of its way."""
     out = []
     y = TOP
-    for block in page.blocks:
-        h = block_h(block, WIDTH)
-        out.append((block, LEFT, y, WIDTH, h))
+    for block in blocks:
+        x, w = LEFT, WIDTH
+        h = block_h(block, w)
+        out.append((block, x, y, w, h))
         y += h + GAP
     return out, y - GAP
+
+
+def layout(page):
+    """[(block, x, y, w, h)], and the y the page ends at."""
+    return flow(page.blocks)
 
 
 # ---------------------------------------------------------------- pptx writing
@@ -427,28 +420,8 @@ def _write_block(slide, block, x, y, w, h):
             _, tf = _textbox(slide, x, y + ih + 0.01, w, h - ih)
             _fill_text(tf, block[3], 10, color='444444', align=PP_ALIGN.CENTER)
     elif kind == 'code':
-        shape = _rect(slide, x, y, w, h, 'F3F3F3', 'B7B7B7')
-        tf = shape.text_frame
-        tf.word_wrap = False
-        tf.margin_left = Inches(0.08)
-        tf.margin_top = tf.margin_bottom = Inches(0.05)
-        tf.vertical_anchor = MSO_ANCHOR.TOP
-        first = True
-        for line in block[1].split('\n'):
-            p = tf.paragraphs[0] if first else tf.add_paragraph()
-            first = False
-            p.alignment = PP_ALIGN.LEFT
-            comment = line.find('//')
-            parts = [(line, False)] if comment < 0 else [(line[:comment], False), (line[comment:], True)]
-            for text, is_comment in parts:
-                if not text:
-                    continue
-                r = p.add_run()
-                r.text = text
-                r.font.size = Pt(block[2])
-                r.font.name = MONO
-                r.font.bold = False
-                r.font.color.rgb = _rgb('38761D' if is_comment else '000000')
+        cw, ch = codeshot.geometry(block[1], block[2], w)
+        slide.shapes.add_picture(codeshot.render(block[1], block[2], w), Inches(x), Inches(y), Inches(cw), Inches(ch))
     elif kind == 'box':
         shape = _rect(slide, x, y, w, h, block[2], '999999')
         tf = shape.text_frame
@@ -519,6 +492,11 @@ def write_page(prs, page):
     _set_placeholder(slide, 1, page.author)
     _set_placeholder(slide, 2, page.date)
     _set_placeholder(slide, 3, page.number)
+    for ph in slide.placeholders:
+        if ph.placeholder_format.idx == 3:  # the layout's box only fits "G-9": widen it, no wrapping
+            ph.left, ph.top, ph.width, ph.height = Inches(7.25), Inches(10.52), Inches(1.0), Inches(0.25)
+            ph.text_frame.word_wrap = False
+            ph.text_frame.paragraphs[0].alignment = PP_ALIGN.RIGHT
     for ph in list(slide.placeholders):
         if ph.placeholder_format.idx == 4:
             ph._element.getparent().remove(ph._element)
@@ -532,18 +510,33 @@ def write_page(prs, page):
     placed, end = layout(page)
     for block, x, y, w, h in placed:
         _write_block(slide, block, x, y, w, h)
+    _rect(slide, 0, 0, CORNER, CORNER, '00FF00')  # the user's corner marker, on top of everything
 
     # sources: a red box with red text, to be formatted into IEEE citations later
     src_top, src_h = src_box(page)
-    src = _rect(slide, LEFT, src_top, 7.05, src_h, 'FFFFFF', 'FF0000', 1.5)
+    src = _rect(slide, SRC_X, src_top, SRC_W, src_h, 'FFFFFF', 'FF0000', 1.5)
     stf = src.text_frame
     stf.word_wrap = True
     stf.margin_left = stf.margin_right = Inches(0.06)
     stf.margin_top = stf.margin_bottom = Inches(0.03)
     stf.vertical_anchor = MSO_ANCHOR.MIDDLE
-    _fill_text(stf, '**Sources:** ' + page.sources, SRC_PT, color='FF0000', align=PP_ALIGN.LEFT)
-    _, itf = _textbox(slide, 7.42, SRC_FLOOR - 0.52, 0.8, 0.5)
-    _fill_text(itf, 'CP', 24, bold_all=True, align=PP_ALIGN.CENTER)
+    sp = stf.paragraphs[0]
+    sp.alignment = PP_ALIGN.LEFT
+    _add_runs(sp, '**Sources:** ', SRC_PT, color='FF0000')
+    at = 0
+    for m in links.URL.finditer(page.sources):
+        if m.start() > at:
+            _add_runs(sp, page.sources[at:m.start()], SRC_PT, color='FF0000')
+        r = sp.add_run()
+        r.text = m.group(0)
+        r.hyperlink.address = m.group(0)
+        r.font.size = Pt(SRC_PT)
+        r.font.name = FONT
+        r.font.underline = True
+        r.font.color.rgb = _rgb('FF0000')
+        at = m.end()
+    if at < len(page.sources):
+        _add_runs(sp, page.sources[at:], SRC_PT, color='FF0000')
     return end
 
 
@@ -591,12 +584,9 @@ def _preview_block(im, d, block, x, y, w, h):
         if block[3]:
             _draw_text(d, block[3], x, y + ih + 0.01, 10, w, color='#444444')
     elif kind == 'code':
-        d.rectangle([x * S, y * S, (x + w) * S, (y + h) * S], fill='#F3F3F3', outline='#B7B7B7')
-        font = ImageFont.truetype('C:\\Windows\\Fonts\\cour.ttf', int(block[2] * S / 72))
-        for i, line in enumerate(block[1].split('\n')):
-            d.text(((x + 0.08) * S, (y + 0.05 + i * line_h(block[2])) * S), line, font=font, fill='#000000')
-            if font.getlength(line) > (w - 0.12) * S:
-                d.rectangle([(x + w) * S - 6, (y + 0.05 + i * line_h(block[2])) * S, (x + w) * S, (y + 0.05 + (i + 1) * line_h(block[2])) * S], fill='#FF0000')
+        cw, ch = codeshot.geometry(block[1], block[2], w)
+        with Image.open(codeshot.render(block[1], block[2], w)) as pic:
+            im.paste(pic.convert('RGB').resize((int(cw * S), int(ch * S))), (int(x * S), int(y * S)))
     elif kind == 'box':
         d.rectangle([x * S, y * S, (x + w) * S, (y + h) * S], fill='#' + block[2], outline='#999999')
         _draw_text(d, block[1], x + 0.12, y + 0.08, block[3], w - 0.24)
@@ -632,8 +622,9 @@ def _preview_block(im, d, block, x, y, w, h):
 
 
 def preview(page, path):
-    im = Image.new('RGB', (int(8.5 * S), 11 * S), '#FFFFFF')
+    im = Image.new('RGB', (int(12.6 * S), 11 * S), '#D0D0D0')
     d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 8.5 * S, 11 * S], fill='#FFFFFF')
     fill, ink = CATEGORY[page.category]
     d.rectangle([0.24 * S, 0.26 * S, 8.26 * S, 0.77 * S], fill='#' + fill, outline='#000000')
     f = ImageFont.truetype('C:\\Windows\\Fonts\\arialbd.ttf', int(22 * S / 72))
@@ -642,10 +633,10 @@ def preview(page, path):
     placed, end = layout(page)
     for block, x, y, w, h in placed:
         _preview_block(im, d, block, x, y, w, h)
+    d.rectangle([0, 0, CORNER * S, CORNER * S], fill='#00FF00')
     src_top, src_h = src_box(page)
-    d.rectangle([LEFT * S, src_top * S, (LEFT + 7.05) * S, (src_top + src_h) * S], outline='#FF0000', width=2)
-    _draw_text(d, '**Sources:** ' + page.sources, LEFT + 0.08, src_top + 0.05, SRC_PT, 7.05 - 0.16, color='#FF0000')
-    _draw_text(d, 'CP', 7.6, SRC_FLOOR - 0.46, 24, 1, bold_all=True)
+    d.rectangle([SRC_X * S, src_top * S, (SRC_X + SRC_W) * S, (src_top + src_h) * S], fill='#FFFFFF', outline='#FF0000', width=2)
+    _draw_text(d, '**Sources:** ' + page.sources, SRC_X + 0.08, src_top + 0.05, SRC_PT, SRC_W - 0.16, color='#FF0000')
     small = ImageFont.truetype('C:\\Windows\\Fonts\\arial.ttf', int(11 * S / 72))
     d.text((0.75 * S, 10.27 * S), 'SapphireLib: ' + page.title, font=small, fill='#000000')
     d.text((0.75 * S, 10.53 * S), page.author, font=small, fill='#000000')

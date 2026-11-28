@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import charts  # noqa: E402
+import links  # noqa: E402
 import nb  # noqa: E402
 import pages_a  # noqa: E402
 import pages_b  # noqa: E402
@@ -73,14 +74,14 @@ def resolve(value, keys):
 def main():
     source = pages_a.PAGES + pages_b.PAGES + pages_c.PAGES
     if '--no-charts' not in sys.argv:
-        charts.make_all({})  # every image must exist before pages can be measured
+        charts.make_all()  # every image must exist before pages can be measured
 
     # page numbers shift cross references by at most a character, so one pass of numbering on
     # placeholder references, then the real ones
     def numbered(keys):
         pages = []
         for p in source:
-            q = nb.Page(p.category, p.title, resolve(p.blocks, keys), resolve(p.sources, keys), p.block, p.author, p.key)
+            q = nb.Page(p.category, p.title, resolve(p.blocks, keys), links.linkify(resolve(p.sources, keys)), p.block, p.author, p.key)
             pages.extend(nb.paginate(q))
         assign(pages)
         return pages
@@ -105,7 +106,7 @@ def main():
         blocks[p.block] = (min(first, p.day), max(last, p.day))
     mid = next(p.day for p in pages if p.key == 'gantt_mid')
     if '--no-charts' not in sys.argv:
-        charts.gantts(blocks, mid, next(p.day for p in pages if p.key == 'gantt_final'))
+        charts.gantts([(p.day, p.block, p.category) for p in pages], mid, next(p.day for p in pages if p.key == 'gantt_final'))
 
     out = os.path.join(HERE, '..', 'SapphireLib_Section_G.pptx')
     preview_dir = os.path.join(HERE, '..', 'preview')
@@ -120,6 +121,10 @@ def main():
         bad += room < -0.005
         print('%s %-5s %s  %-34s %-58s room %+.2f' % (flag, number, date, category, title[:58], room))
     print('%d pages, %d overflow' % (len(pages), bad))
+    missing = sorted({u for p in pages for u in links.unlinked(p.sources)})
+    print('%d sources without a link%s' % (len(missing), ':' if missing else ''))
+    for u in missing:
+        print('   ', u)
     for name, (a, b) in blocks.items():
         print('  %-36s %s to %s' % (name, a.strftime('%m/%d'), b.strftime('%m/%d')))
 

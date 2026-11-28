@@ -366,7 +366,7 @@ page('Monthly Gantt Charts', 'SapphireLib Progress Check', [
     H('Pending'),
     B(['Driver macros, SD card logging, and moving everything to the competition robot.']),
     H('Analysis and reasoning'),
-    P('Each solid bar starts later and runs longer than its hatched plan. Two causes. First, the motion bugs on page '
+    P('Each phase\'s coloured cells start later and run longer than its black plan box. Two causes. First, the motion bugs on page '
       '[[buglog]] took time we had not planned for. Second, the autotuner took three prototypes instead of one: the '
       'relay tuner alone was in use for over three weeks before we accepted it was not good enough. We chose to spend '
       'that time because tuning is repeated after every rebuild all season, so a tuner that needs hand-fixing costs '

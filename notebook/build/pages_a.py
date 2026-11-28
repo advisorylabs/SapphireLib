@@ -41,13 +41,13 @@ def page(*args, **kwargs):
 
 page('Identify the Problem', 'Why We Need New Drive Software', [
     H('The problem'),
-    P('The "library" is the layer of code between the robot\'s sensors and its motors: it is what turns "drive to the '
-      'goal" into the right voltage on every wheel, 100 times a second. Last season we used two libraries written by '
-      'other teams and neither fit us.'),
+    P('**What is the library:** the library is essentially the layer between the robot’s sensors and and its motors. '
+      'The library takes our movement commands and converts them into the actual voltage commands that the motors use. '
+      'Last season we used 2 libraries written by other teams:'),
     TABLE([
-        ['What happened last season', 'What it cost us'],
-        ['Started on EZ-Template, which only drives by distance and angle', 'Every autonomous was a chain of "drive 24, turn 90". One slip and everything after it was off.'],
-        ['Switched to LemLib halfway through the season, in a rush', 'We could not get its tracking wheel offsets calibrated, so the robot\'s idea of where it was drifted.'],
+        ['Template used & Scenarios:', 'Downside:'],
+        ['Started on EZ-Template, which only drives by distance and angle', 'Every autonomous was a chain of "drive 24, turn 90". Any kind of deviation or outside influence would permanently push the path off.'],
+        ['Switched to LemLib halfway through the season, rushing before next competition', 'We could not get its tracking wheel offsets calibrated, so the robot\'s idea of where it was drifted.'],
         ['Neither library supports our new drivetrain (page D-41)', 'A mecanum drive with two extra center wheels has six motors that must be mixed. Both libraries assume a tank drive.'],
         ['When a match went wrong we had no record of why', 'We guessed. Fixes were based on what we thought we saw.'],
     ], widths=[3.3, 4.6]),
@@ -59,20 +59,21 @@ page('Identify the Problem', 'Why We Need New Drive Software', [
         '**Tune itself:** find its own control settings, so a rebuilt robot is ready in minutes, not days.',
         '**Explain itself:** record what happened in a match so decisions come from data.',
     ]),
-    H('Constraints: the limits we work inside'),
+    H('Constraints:'),
     TABLE([
         ['Constraint', 'Why it matters'],
         ['Runs on the V5 Brain with PROS 4.2.2', 'Fixed processor speed and memory. No extra computers are legal on the robot.'],
         ['One programmer', 'Everything must be testable without the robot, because the robot is usually being built.'],
         ['The team has one or two field walls, not a full field', 'Calibration and testing cannot assume a full 12 ft field.'],
         ['Must last two seasons', 'Nothing in the library may be specific to this year\'s game.'],
-        ['All code is ours to explain', 'Judges and teammates must be able to ask "why" about any line.'],
+        ['All code is ours', 'Judges and teammates must be able to ask "why" about any line.'],
     ], widths=[3.3, 4.6]),
 ], LEMLIB + '; ' + EZ + '; 96671H 2025-26 notebook (Stratagem V2.0 code).', R)
 
 page('Identify the Problem', 'What Our Robot Asks of the Software', [
-    P('Before researching solutions we listed what this season\'s robot physically needs, then turned each need into a '
-      'software requirement. This is the list every later decision in this section is checked against.'),
+    P('Before starting on development we listed every physical requirement that this season’s robot will utilize, '
+      'which we then turned into software requirements. Every decision made later in this section was then checked '
+      'against this chart:'),
     TABLE([
         ['What the robot has or must do', 'What the software therefore needs', 'How we will measure it'],
         ['Mecanum drive with two straight center wheels ("asterisk"), six motors', 'A wheel mixer for 4 corners + 2 centers, driving, strafing and turning at once', 'All six motors share the load in a straight drive and in a turn'],
@@ -83,43 +84,45 @@ page('Identify the Problem', 'What Our Robot Asks of the Software', [
         ['Robot is rebuilt several times a season', 'Automatic tuning and calibration', 'New chassis tuned in one practice, not a week'],
         ['Failures must be explained', 'A log on the SD card and a tool to read it', 'Every match leaves a file we can replay'],
     ], widths=[2.6, 2.9, 2.4], size=10),
-    BOX('**Why this page exists:** when we score options in a decision matrix later, the criteria and their weights come '
-        'from this table, not from what is easiest to program.'),
+    BOX('**Why this page exists:** we will be scoring these options from a decision matrix later, the criteria and '
+        'their weights will be determined from this chart.'),
     H('What "holonomic" means'),
-    P('A tank drive can only go forward, backward and turn. A holonomic drive can also slide sideways (strafe) without '
-      'turning, and can do all three at once. Our drive base testing (Section D) chose a mecanum drive with two extra '
-      'straight wheels in the middle for pushing power. Seen from above the six wheels look like an asterisk (*), so '
-      'that is what we call it.'),
+    P('Regular “Tank” style drivetrains can only move forwards or reverse. Holonomic drivetrains refer to any '
+      'drivetrain that has the ability to move forwards and reverse, but also sideways and diagonally and any '
+      'combination of those. A special variant of holonomic is the asterisk holonomic which includes extra '
+      'forwards/reverse wheels in between the 4 directional wheels, allowing for more forwards/reverse pushing power. '
+      'By taking those axis directions and looking at them top down, it forms an asterisk shape * which is why we call '
+      'them asterisk drives.'),
 ], '96671H notebook, Section D (drive base testing); VEX V5RC 2026-27 Game Manual; ' + PROS + '.', R, key='needs')
 
 page('Research', 'Existing Libraries', [
-    P('We started by studying the libraries other teams publish, to learn what a good one contains and to decide '
-      'whether one of them could be adapted. For each we read the documentation and the source code.'),
+    P('I began to research other libraries and what their strengths and weaknesses were, along with what users liked '
+      'most about each was. I did this mainly by reading the documentation websites and source code of each library.'),
     TABLE([
         ['Library', 'Drive types', 'Position tracking', 'Tuning tools', 'What we learned from it'],
         ['LemLib', 'Tank only', 'Tracking wheels + inertial sensor', 'None built in', 'The moveToPoint(x, y) style of command, the "boomerang" curve, clear code comments'],
-        ['EZ-Template', 'Tank only', 'Added recently; built around distance and angle', 'On-screen PID tuner, auton selector', 'Every motion needs an exit condition and a timeout; a brain-screen tuner saves hours'],
+        ['EZ-Template', 'Tank only', 'Added recently; built around distance and angle', 'Odom offset calibration, brain screen timeout tuner', 'Every motion needs an exit condition and a timeout; a brain-screen tuner saves hours'],
         ['OkapiLib', 'Tank, X-drive, mecanum', 'Basic', 'None', 'Holonomic "chassis models"; but it is no longer maintained for the current PROS'],
         ['JAR-Template', 'Tank and holonomic', 'Tracking wheels', 'None', 'Holonomic odometry is practical in VEX; but it is for VEXcode, not PROS'],
     ], widths=[1.1, 1.05, 1.5, 1.35, 2.9], size=10),
     H('What none of them had'),
     B([
-        'A holonomic drive with **extra center wheels**. Every library assumes four corner wheels at most.',
-        '**One** library with position tracking, holonomic driving, self-tuning and match logging together. Teams '
-        'combine two or three libraries, and the pieces do not share information.',
+        'A holonomic drive with **asterisk center wheels**. Every library assumes four corner wheel standard holonomic.',
+        '**One** library with position tracking, holonomic driving, self-tuning and match logging together. Some teams '
+        'have combined external addon libraries, but only achieved a fraction of what we were looking for in our library.',
         'A way to **test without the robot**. Each library can only be tried by downloading to a real robot.',
     ]),
     H('Reflection'),
-    P('Reading the source changed our plan. We had assumed a library was mostly "the math". In both LemLib and '
-      'EZ-Template, the math is a small part: most of the code handles things going wrong (a sensor unplugged, a motion '
-      'that never finishes, two tasks touching the same value). We added "what happens when something fails" as a '
-      'question to ask of every feature we write.'),
+    P('After reading the source code, our plan had changed a little. Originally we assumed that libraries were mostly '
+      '“the math” of everything, however most of the code in these large public libraries mostly handles things that go '
+      'wrong (a sensor unplugged during a match, unfinished motions, two tasks changing the same value). We added a '
+      '“what happens if something goes wrong” question to ask after every new feature that we write to handle this.'),
 ], LEMLIB + '; ' + EZ + '; OkapiLib, okapilib.github.io/OkapiLib; JAR-Template (GitHub).', R)
 
 page('Research', 'Where Each Technique Comes From', [
-    P('Almost nothing in a drive library is new. The skill is choosing well-proven techniques and fitting them '
-      'together. This table lists every outside idea SapphireLib builds on and where it is used, so credit is given '
-      'where the idea appears.'),
+    P('At the core of the library is the drive functions, almost nothing of which is new. The main part was choosing '
+      'well-proven techniques and putting them together. The chart below lists every outside idea that SapphireLib '
+      'builds on and where it is used:'),
     TABLE([
         ['Source', 'What we took from it', 'Used in'],
         ['EZ-Template', 'Exit conditions and timeouts on every motion; brain-screen tuner', 'Motions, Brain GUI'],
@@ -136,36 +139,36 @@ page('Research', 'Where Each Technique Comes From', [
     H('How we used sources'),
     B([
         'We **read the idea, then wrote our own code** for it. No file in SapphireLib is copied from another library.',
-        'Where two sources disagreed (for example, three tracking wheels against two plus an inertial sensor) we '
+        'Where two sources disagreed (for example, three tracking wheels vs two plus an inertial sensor) we '
         'treated it as a design choice and made a decision matrix.',
         'Each page that uses a source names it in the red box at the bottom of that page.',
     ]),
 ], LEMLIB + '; ' + EZ + '; ' + PILONS + '; ' + SIGBOTS_ODOM + '; ' + GM0 + '; ' + COULTER + '; ' + ASTROM + '; WPILib docs, docs.wpilib.org; S. Thrun et al., Probabilistic Robotics (MIT Press, 2005); ' + PROS + '; LVGL 9.2 docs, docs.lvgl.io/9.2.', R)
 
 page('Brainstorm and Pick Best Solution', 'Three Ways Forward', [
-    P('From the research we saw three realistic approaches. We wrote down what each would look like in practice before '
-      'scoring them.'),
+    P('After researching, I wrote down three different approaches to writing this library. I also wrote down what each '
+      'would require in practice before scoring it.'),
     TABLE([
         ['', 'A. Keep last year\'s code on LemLib', 'B. Go back to EZ-Template', 'C. Write our own: SapphireLib'],
         ['What we would do', 'Keep Stratagem V2.0 and add a holonomic layer inside LemLib\'s code', 'Use EZ-Template\'s drive and add holonomic control and odometry to it', 'Start from an empty PROS project and write every part'],
         ['First drive', 'Same day', 'Same day', 'Two to three weeks'],
-        ['Asterisk drive', 'We edit someone else\'s tank-drive code', 'We edit someone else\'s tank-drive code', 'Designed in from the first line'],
+        ['Asterisk drive', 'We edit someone else\'s tank-drive code', 'We edit someone else\'s tank-drive code', 'Designed in from scratch'],
         ['When it breaks at a tournament', 'Debug thousands of lines we did not write', 'Debug thousands of lines we did not write', 'We wrote it, so we know where to look'],
-        ['Tools (tuning, logging)', 'Add separately', 'Tuner exists; logging added separately', 'Built to share data with each other'],
-        ['Biggest risk', 'Library updates overwrite our edits', 'Odometry is not its strength', 'One programmer; nothing works until a lot works'],
+        ['Tools (tuning, logging)', 'Add separately', 'Tuner exists in limited form; logging added separately', 'All functions are designed to share data to each other'],
+        ['Biggest risk', 'Library updates overwrite our edits', 'Very locked down code structure, hard to add to', 'One programmer; nothing works until a lot works'],
     ], widths=[1.5, 2.1, 2.1, 2.2], size=10, bold_first_col=True),
     H('How the approaches differ'),
-    P('A and B are fast today and slow later: the robot drives immediately, but every feature the robot needs that the '
-      'library lacks has to be forced into code designed for a different drivetrain. C is slow today and fast later: '
-      'nothing drives for weeks, but each feature is built for our robot and for testing on a laptop.'),
-    BOX('**What would change our mind:** if the season started in two weeks, A wins. Because we started in June with '
-        'the whole summer ahead and the robot not yet built, time to first drive matters less than usual. That is why '
-        '"works on day one" gets a middle weight, not the top weight, on the next page.'),
+    P('Approaches A and B are fast and easy to do today, but can end up shooting ourselves in the foot down the road '
+      'when we try to add all the features we want. Option C, despite taking longer, will give us a codebase with '
+      'everything we require for the next 2 seasons.'),
+    BOX('**What would’ve changed our minds:** if the season started in 2 weeks, approach A would have won. We started '
+        'development in June with the whole summer ahead of us and before the robot has been built, meaning the time it '
+        'takes before first drive matters much less than it usually would.'),
 ], LEMLIB + '; ' + EZ + '; 96671H 2025-26 notebook (Stratagem V2.0 code).', R)
 
 _crit = [('Supports the six-motor asterisk drive', 5), ('Any mix of tracking sensors, easy to calibrate', 4),
          ('We can explain and fix every line', 4), ('Tuning and logging tools built in', 3),
-         ('Works on day one', 3), ('Low risk with one programmer', 2)]
+         ('Fast development time', 3), ('Low risk with one programmer', 2)]
 _scores = [[1, 1, 5], [3, 2, 5], [2, 2, 5], [2, 3, 5], [5, 5, 1], [4, 4, 2]]
 page('Brainstorm and Pick Best Solution', 'Library Decision Matrix', [
     P('Each approach is scored from 1 (poor) to 5 (excellent) on each criterion. The score is multiplied by the '
@@ -177,28 +180,32 @@ page('Brainstorm and Pick Best Solution', 'Library Decision Matrix', [
         '**Asterisk drive:** A and B are tank-only, so both score 1. This is the highest weight because without it the '
         'robot from Section D cannot drive at all.',
         '**Sensor mix:** LemLib requires tracking wheels (3). EZ-Template\'s tracking is newer and less flexible (2).',
-        '**Explain every line:** we scored ourselves honestly at 2 for both outside libraries after last season, when '
-        'we could not find why LemLib\'s offsets would not calibrate.',
+        '**Explain every line:** we scored ourselves honestly at 2 for both outside libraries after last season, '
+        'mainly because we couldn’t even figure out how LemLib offset calibration worked.',
         '**Day one** and **risk:** the outside libraries win clearly. Writing our own is a real risk and scores 1 and 2.',
     ]),
     BOX('**Decision: write our own library, SapphireLib.** It scores highest because the two criteria our '
-        'robot depends on most cannot be met by the others. Decided by Cody Paschal (programmer). To manage the risk we will (1) build in phases so the robot can drive '
-        'after phase 1, and (2) keep Stratagem V2.0 working as a fallback until SapphireLib has driven an autonomous.',
+        'robot depends on most cannot be met by the others. Decided by Cody Paschal (programmer). To manage the risk '
+        'we will (1) program in phases so that after the first phase the robot has drive functions, and (2) keep '
+        'Stratagem V2.0 working as a fallback until SapphireLib has driven an autonomous routine successfully.',
         fill='FFF2CC'),
 ], LEMLIB + '; ' + EZ + '; criteria from page G-1 and G-2.', R)
 
 page('CAD/Design and Prototype', 'Designing the Library Before Writing It', [
-    P('A library is designed like a mechanism: parts with clear jobs that connect in known ways. Before any code we '
-      'drew the layers below. Each layer only talks to the one beneath it, so a part can be rebuilt without touching '
-      'the rest.'),
+    P('A library can be compared to a mechanism in real life: it has parts, each part has a task, which together '
+      'completes a goal. To actually find how the structure of the library would look before writing code, we made the '
+      'following diagram in layers. This shows how each layer only talks to the one below it, allowing that layer to be '
+      'rebuilt and only affect the layers below it.'),
     IMGB('architecture.png', caption='SapphireLib\'s layers. The top layer is our robot; everything below it works on any V5 robot.'),
     H('Design rules we set'),
     B([
-        '**Tell it what sensors exist, it picks the math.** No tracking wheels, one, or two: the same library.',
+        '**Tell it what sensors exist, it picks the math.** No tracking wheels, one, or two: all supported',
         '**Math is separate from hardware.** Every calculation is a plain function that takes numbers and returns '
         'numbers. That lets us test it on a laptop with no robot (page [[unittests]]).',
-        '**Nothing may freeze the robot.** Every wait has a timeout. Every motion reports whether it finished or gave up.',
-        '**Tools are optional.** A team that does not want our screen or logger never has to turn them on.',
+        '**Nothing may freeze the robot.** Every wait has a timeout, and every motion reports whether it finished or '
+        'gave up to prevent complete stalls.',
+        '**Tools are optional.** Future teams that may use our library will be able to choose whether they want to use '
+        'the GUI, loggers, or auto tuning system or implement their own.',
     ]),
     H('Phases'),
     TABLE([
@@ -209,7 +216,8 @@ page('CAD/Design and Prototype', 'Designing the Library Before Writing It', [
         ['4. Tools', 'Brain screen, tuners, SD card logging', 'Be tuned and debugged quickly'],
         ['5. Mechanisms', 'Lifts, pistons, controller macros', 'Run the whole robot on one library'],
     ], widths=[1.6, 3.5, 2.8]),
-    P('Phase 1 comes first on purpose: the robot can drive in practice before position tracking exists.'),
+    P('Phase 1 is specifically designed so that our driver’s can begin practicing how the drivetrain controls work '
+      'before any other localization or macros are added.'),
 ], ASTROM + '; ' + LEMLIB + ' (project layout); ' + PROS + '.', R, key='design')
 
 page('Monthly Gantt Charts', 'SapphireLib Plan', [
@@ -226,22 +234,22 @@ page('Monthly Gantt Charts', 'SapphireLib Plan', [
         'Late August to mid-September: move everything onto the competition robot.',
     ]),
     H('Top priorities'),
-    P('Phases 1 to 3 (drive, track, move). If these slip, the fallback is last year\'s Stratagem code for the first '
-      'tournament.'),
+    P('Phases 1 to 3 (drive, track, move). If we find that we are unable to get these working, our fallback will be '
+      'our software from last year (StratagemV2.0 based on LemLib)'),
     H('Extra goals'),
     P('If we are ahead: a way to correct position drift during a match using distance sensors. Research only for now.'),
     H('Reasons for gaps'),
-    P('The same person programs and helps with drive base testing (Section D), so programming days in June and July '
-      'are the days the test drive bases are not being run.'),
+    P('Summer was planned loosely, so that our team members were able to also enjoy our summer break :D'),
     BOX('See page [[gantt_mid]] for progress against this plan part way through, and page [[gantt_final]] for the final chart.'),
 ], '96671H notebook, page A-4 (How to Read Gantt Charts); SapphireLib docs/ROADMAP.md.', R, key='gantt_plan')
 
 # ------------------------------------------------------------------ core control
 
 page('Research', 'How a PID Controller Works', [
-    P('Every motion the robot makes on its own comes down to one question, asked 100 times a second: "how many volts '
-      'should the motors get right now?" A PID controller answers it. Cruise control in a car is the everyday example: '
-      'it compares the speed you set to the speed you are going and adjusts the engine.'),
+    P('Every motion that robot makes is constantly asking “how many volts do I send to the motors right now?” To '
+      'answer this question, we use a PID controller. A good example of a PID controller is your car’s cruise control: '
+      'it compares the speed you want to how fast you are actually driving and either speeds up or slows down in '
+      'response.'),
     IMGB('pid_loop.png', caption='The loop: compare target to reality, combine three reactions, send volts, measure again.'),
     TABLE([
         ['Part', 'In plain words', 'What it fixes', 'Too much of it causes'],
@@ -250,8 +258,9 @@ page('Research', 'How a PID Controller Works', [
         ['D (derivative)', 'If you are closing in fast, ease off', 'Overshoot: it is the brake', 'Jitter from sensor noise'],
     ], widths=[1.45, 2.3, 2.25, 1.9]),
     H('What we decided to add to the textbook version'),
-    P('Reading EZ-Template, LemLib and the control textbook showed four known weaknesses of a basic PID. We chose to '
-      'build a fix for each into ours from the start, then test that each one earns its place (next three pages).'),
+    P('Reading EZ-Template, LemLib and the control textbook showed four known weaknesses of a basic PID. We found fixes '
+      'for each of these problems and built them into our PID controller from the start, then tested to make sure they '
+      'worked (next 3 pages).'),
     TABLE([
         ['Weakness', 'Our addition'],
         ['Integral keeps growing while the robot is stuck', 'Anti-windup: stop adding to I while the output is already at its limit'],
@@ -262,8 +271,9 @@ page('Research', 'How a PID Controller Works', [
 ], SIGBOTS_PID + '; ' + ASTROM + ', ch. 10 (PID Control); L. Llamas, "The PID Controller," luisllamas.es; ' + EZ + ' (PID tuning guide).', C)
 
 page('Programming', 'Our PID Code', [
-    P('This is the heart of the controller, trimmed to its key lines. Green text after // is a comment: a note to the '
-      'reader that the robot ignores. Every motion, the lift and the heading hold all run through this one function.'),
+    P('Below is our actual PID controller, stripped to the bare bones. Every green line of text is a comment, which is '
+      'code that is not read at runtime and ignored allowing programmers to leave notes about what the code is doing. '
+      'All motions run through this single function:'),
     CODE(r'''
 double PID::step(double target, double measurement, double dtS) {
     const double error = target - measurement;      // how far off are we?
@@ -295,20 +305,21 @@ double PID::step(double target, double measurement, double dtS) {
 '''),
     H('How this code was developed'),
     B([
-        '**Version 1 (June)** was the textbook: three lines for P, I and D added per loop.',
-        '**Version 2** added the output limit and the slew limit, because a jump from 0 V to 12 V in one loop slips the wheels.',
+        '**Version 1 (June):** three lines for P, I and D added per loop.',
+        '**Version 2** added the output limit and the slew limit, jumps from 0 V to 12 V in a single loop would cause '
+        'wheel slip.',
         '**Version 3** changed I and D to be per second. This came from a bug found later while building the automatic '
         'tuner (page [[autotune_code]]): gains worked out by a formula were wrong by exactly the loop time, with kI 100 times too '
         'large and kD 100 times too small at a 10 ms loop. Making the gains per second fixed it for good.',
         '**Version 4** added the "observer": after each step the controller can hand its numbers to the SD card logger.',
     ]),
-    BOX('**Why one PID for everything:** a fix made here reaches every mechanism at once, and one set of tests (next '
-        'pages) covers them all.'),
-], SIGBOTS_PID + '; ' + ASTROM + ', sec. 10.4 (Integrator Windup); SapphireLib src/sapphirelib/control/pid.cpp.', C)
+    BOX('**Why one PID for everything:** when we make fixes to this function, it will directly fix every mechanism '
+        'that runs through it all at once.'),
+], SIGBOTS_PID + '; ' + ASTROM + ', sec. 10.4 (Integrator Windup).', C)
 
 page('Test', 'PID Test 1: Anti-Windup', [
     H('Question'),
-    P('Does our anti-windup rule actually stop the overshoot that happens after the robot is blocked?'),
+    P('Does our anti-windup rule actually stop the overshoot that builds up while the robot is blocked?'),
     H('Procedure (repeatable)'),
     B([
         'Tool: the library\'s PID running against the simulated forward axis of our drive (the motor model measured by '
@@ -316,7 +327,7 @@ page('Test', 'PID Test 1: Anti-Windup', [
         'Target: drive 24 in. For the first 1.5 s a wall at 3 in stops the robot, as if pinned by an opponent. Then the '
         'wall is removed.',
         'Gains: kP 0.9, kI 1.5, kD 0.06. Loop: 10 ms. Run for 9 s.',
-        'Run twice: once with anti-windup off, once with it on. Nothing else changes.',
+        'Run twice: once with anti-windup off, once with it on.',
         'Measure: the farthest the robot goes past 24 in (overshoot).',
     ]),
     IMGB('pid_windup.png'),
@@ -326,46 +337,45 @@ page('Test', 'PID Test 1: Anti-Windup', [
         ['Time after release to stay within 0.5 in', '%.1f s' % WIND['none']['settleS'], '%.1f s' % WIND['guard']['settleS']],
     ], widths=[3.9, 2.0, 2.0], fills={(1, 1): RED, (1, 2): GREEN, (2, 1): RED, (2, 2): GREEN}),
     H('What we saw'),
-    P('While held against the wall the "off" controller kept adding to its integral for 1.5 s. When released it drove '
-      'far past the target before that stored-up push drained away. In a match that is a robot driving through the '
-      'goal it was meant to stop at. With anti-windup on, the overshoot shrank by about %d%%.'
-      % round(100 * (1 - WIND['guard']['overshootIn'] / WIND['none']['overshootIn']))),
-    BOX('**Decision from this test:** anti-windup is turned on automatically whenever an output limit is set, which is '
-        'every controller on our robot. Decided by Cody Paschal from the data above.', fill='FFF2CC'),
+    P('While held agains the wall the controller without anti-windup overshot significantly more than the controller '
+      'that has anti-windup. Specifically, anti-windup reduced overshoot by about %d%%.'
+      % round(100 * (1 - WIND['guard']['overshootIn'] / WIND['none']['overshootIn'])),),
+    BOX('**Decision from this test:** anti-windup is turned on automatically whenever an output limit is set, which '
+        'will apply to every controller on our robot.', fill='FFF2CC'),
     P('**Reflection:** the remaining %.1f in overshoot comes from the integral gathered in the first instant after '
-      'release. It pushed us toward controllers that need no I term at all, which the Auto-Tune work later delivered.'
+      'release. This led me to consider controllers without an integral term at all, which was later implemented.'
       % WIND['guard']['overshootIn']),
-], ASTROM + ', sec. 10.4; SapphireLib simulator (tools/analyzer/js/model.js), run by notebook/build/experiments.js.', C, key='windup')
+], ASTROM + ', sec. 10.4.', C, key='windup')
 
 page('Test', 'PID Tests 2 and 3: Derivative Kick and Loop Speed', [
     SIDE('pid_kick.png', 3.7, [
         H('Test 2: changing the target'),
         P('**Procedure:** heading-hold controller on the simulated turn axis. At 0.2 s the target heading is nudged by '
-          '5 degrees, as when the driver taps the turn stick. Run once with D taken from the error, once from the '
-          'measurement. Measure the largest voltage asked for.', 11.5),
+          '5 degrees, simulating when the driver taps the turn stick. Run once with D taken from the error, once from '
+          'the measurement. Measure the largest voltage asked for.'),
         P('**Result:** D on error asked for **%.0f V**, almost five times what a motor has. D on measurement asked for '
-          '**%.1f V**. The robot ends at the same heading either way.' % (KICK['onError']['peakVolts'], KICK['onMeasurement']['peakVolts']), 11.5),
+          '**%.1f V**. The robot ends at the same heading either way.' % (KICK['onError']['peakVolts'], KICK['onMeasurement']['peakVolts'])),
     ], img_left=True),
     SIDE('pid_period.png', 3.7, [
         H('Test 3: changing the loop speed'),
         P('**Procedure:** one set of gains (kP %.2f, kI %.1f, kD %.2f), 24 in drive. Run at a 10 ms loop and a 20 ms '
           'loop with our per-second gains. Then run how an ordinary per-loop PID tuned at 10 ms behaves at 20 ms and '
-          'at 5 ms. Measure settle time and overshoot.' % (PERIOD['gains']['kP'], PERIOD['gains']['kI'], PERIOD['gains']['kD']), 11.5),
+          'at 5 ms. Measure settle time and overshoot.' % (PERIOD['gains']['kP'], PERIOD['gains']['kI'], PERIOD['gains']['kD'])),
     ], img_left=True),
     TABLE([['Controller and loop speed', 'Settles within 0.5 in after', 'Overshoot']] +
           [[c['name'], '%.2f s' % c['settleS'], '%.2f in' % c['overshootIn']] for c in PERIOD['cases']],
           widths=[3.9, 2.2, 1.8], fills={(1, 2): GREEN, (2, 2): GREEN, (3, 2): YELLOW, (4, 2): RED}),
     H('What the data says'),
     B([
-        'With per-second gains, doubling the loop time changed the settle time by %.2f s. The gains survive.'
+        'With per-second gains, doubling the loop time changed the settle time by %.2f s.'
         % abs(PERIOD['cases'][1]['settleS'] - PERIOD['cases'][0]['settleS']),
-        'With per-loop gains the same robot overshoots %.2f in at 5 ms and takes %.2f s to settle at 20 ms. A tuning '
-        'done at one loop speed is wrong at another.' % (PERIOD['cases'][3]['overshootIn'], PERIOD['cases'][2]['settleS']),
+        'With per-loop gains the same robot overshoots %.2f in at 5 ms and takes %.2f s to settle at 20 ms. Tuning '
+        'done at one loop speed would then be off at a different speed.' % (PERIOD['cases'][3]['overshootIn'], PERIOD['cases'][2]['settleS']),
     ]),
-    BOX('**Decisions (Cody Paschal):** (1) Controllers whose target moves while running (driver heading hold) use D on '
-        'measurement. (2) All gains are per second. This matters to us because the driver loop runs at a different '
-        'speed than the autonomous loop, and both share controllers.', fill='FFF2CC'),
-], ASTROM + ', sec. 10.5 (Implementation: derivative action, setpoint weighting); ' + SIGBOTS_PID + '; SapphireLib simulator, run by notebook/build/experiments.js.', C)
+    BOX('**Decisions:** (1) Controllers whose target moves while running (driver heading hold) use derivative on '
+        'measurement. (2) All gains are per second. This matters because the driver loop runs at a different speed '
+        'than the autonomous loop, and both share controllers.', fill='FFF2CC'),
+], ASTROM + ', sec. 10.5 (Implementation: derivative action, setpoint weighting); ' + SIGBOTS_PID + '.', C)
 
 page('Programming', 'Driving Six Wheels: the Holonomic Mixer', [
     P('The driver gives three wishes at once: go forward, slide sideways, and turn. The "mixer" turns those three '

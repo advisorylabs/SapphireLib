@@ -697,8 +697,8 @@ page('Monthly Gantt Charts', 'SapphireLib Final Chart and Analysis', [
     B(['Measuring autoClaw\'s two constants from logs. Verifying thermal compensation in a long practice.']),
     H('Analysis and reasoning'),
     P('The goal was met about a month late: the competition robot ran on SapphireLib in mid-October, not mid-September. '
-      'Comparing the hatched plan with the solid bars shows where the time went. Every phase ran long, and one bar '
-      '(localization) was not in the plan at all. The causes, in order of size: three autotuner prototypes instead of '
+      'Comparing the black plan boxes with the coloured cells shows where the time went. Every phase ran long, and one '
+      'section (G, localization) has no plan box at all. The causes, in order of size: three autotuner prototypes instead of '
       'one; localization, which started as an "extra goal" and became necessary once the bump test showed odometry '
       'alone would miss our accuracy criterion; and teach mode, which was built and then removed.'),
     P('The plan\'s mistake was treating each phase as "write it". Every phase was really "write it, test it, find what '
