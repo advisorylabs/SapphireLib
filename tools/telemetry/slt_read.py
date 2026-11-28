@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reference reader for SapphireLib telemetry files (SLT v1). Standard library only.
 
-The format is specified in docs/TELEMETRY_FORMAT.md; this file is the executable
-version of that spec, for the tuning app to copy from or import.
+This file is the executable spec of the format (with csv_format.hpp), for the
+tuning app to copy from or import.
 
     python slt_read.py SL000042.CSV      summary: channels, events, motions
     python slt_read.py --selftest        parse the embedded golden file and check it
@@ -257,7 +257,7 @@ def characterization_segments(channel, gap_us=50_000):
     row. Within a segment rows are one sample period apart; between segments
     the runner waits at least 100 ms, which is what `gap_us` detects. One
     Auto-Tune run is four segments: ramp forward, ramp back, step forward,
-    step back. See docs/TELEMETRY_FORMAT.md, "Refitting an axis offline".
+    step back.
     """
     segments = []
     start = last = None

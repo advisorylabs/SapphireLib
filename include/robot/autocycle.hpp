@@ -34,7 +34,7 @@
  *
  * The route's numbers are in autocycle.cpp, written as an autonomous routine
  * is. Every motion logs to the SD card, and so does where the robot stopped
- * at the goal and the loader (`autocycle` events, docs/TELEMETRY_FORMAT.md),
+ * at the goal and the loader (`autocycle` events),
  * for tuning them.
  *
  * Team 96671H: Hitmen

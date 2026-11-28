@@ -18,8 +18,7 @@ namespace robot {
 /// Lift, Track F and Track T controllers, the Wheel calibration, and the
 /// driver stick-mode toggle.
 /// buildScreen() calls this, after startTelemetry(): it creates the char.*
-/// telemetry channels each axis's characterization runs are mirrored into
-/// (see docs/TELEMETRY_FORMAT.md, "Refitting an axis offline").
+/// telemetry channels each axis's characterization runs are mirrored into.
 void registerTuning(sapphirelib::gui::PidTunerPage& page);
 
 } // namespace robot

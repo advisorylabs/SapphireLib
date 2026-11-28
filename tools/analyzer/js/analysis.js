@@ -121,7 +121,7 @@
 
   const SEVERITY_RANK = { critical: 0, warning: 1, info: 2 };
 
-  /** Which pid channels each motion kind drives (docs/TELEMETRY_FORMAT.md). */
+  /** Which pid channels each motion kind drives. */
   const MOTION_PIDS = {
     driveDistance: ['drive'],
     turnToHeading: ['turn'],
@@ -1005,7 +1005,7 @@
         const batt = log.get('batt');
         const volts = batt ? batt.valueAt('volts', m.end, 2) : NaN;
         if (Number.isFinite(volts)) context.push(`battery ${volts.toFixed(1)}V`);
-        // Only the loops this kind of motion runs (docs/TELEMETRY_FORMAT.md),
+        // Only the loops this kind of motion runs,
         // and only before it ended: the next motion's first step can share
         // its end's millisecond.
         let saturatedAtEnd = false;

@@ -1,7 +1,7 @@
 /*
  * SapphireLib telemetry analyzer: slt.js
  *
- * Reads SLT v1 telemetry files (docs/TELEMETRY_FORMAT.md) into a columnar
+ * Reads SLT v1 telemetry files into a columnar
  * model the rest of the analyzer charts and analyzes. Parsing follows
  * tools/telemetry/slt_read.py, the reference reader, rule for rule: refuse any
  * major version but 1, discard a torn final line, skip (and count) any line
@@ -486,8 +486,7 @@
   }
 
   /**
-   * Each followTrajectory() motion with what the robot logged of it (see
-   * docs/TELEMETRY_FORMAT.md): its plan, from the "traj.plan" burst written as
+   * Each followTrajectory() motion with what the robot logged of it: its plan, from the "traj.plan" burst written as
    * it started, and the [first, end) rows of "traj" while it ran. `plan` is
    * null for a log without the plan (only the reference then), `rows` null
    * without "traj". A motion cut short still has its whole plan. A chain (a

@@ -92,8 +92,8 @@ constexpr std::int32_t kPieceDetectMm = 125;
 // (autoClawAim()). Standing still that's just the reading at kGrabMm; at
 // 28in/s (5V of drive) in driver control it fires at about kGrabMm + 68mm.
 // One lead for every speed, since the lags are times and the distance they
-// cost grows with speed. tools/sim/claw.html simulates it, and
-// docs/NEW_CHASSIS.md's "autoClaw at speed" measures both numbers.
+// cost grows with speed. tools/sim/claw.html simulates it, and turns a
+// filmed grab into the next lead.
 //
 // The defaults fire at about 125mm at 28in/s, where kPieceDetectMm alone used
 // to, and on 60mm standing still. kClawLeadMs is the simulator's sensor

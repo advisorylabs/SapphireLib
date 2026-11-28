@@ -2,8 +2,7 @@
  * \file examples/macros.cpp
  *
  * Phase 5 example: a small driver macro system for a hypothetical robot, built
- * on SapphireLib's input/, mechanism/, and util/ primitives. This is the
- * complete example docs/MACROS.md walks through. The robot has:
+ * on SapphireLib's input/, mechanism/, and util/ primitives. The robot has:
  *   - an arm on two motors, with a rotation sensor on its pivot, held up
  *     against gravity by cosine feedforward and resting on a hard stop at the
  *     bottom;

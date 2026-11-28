@@ -30,7 +30,7 @@ constexpr std::size_t kMaxEventMessageChars =
     kMaxEventRecords * kRecordTextBytes - kMaxEventTagChars - 2;
 
 /**
- * @brief Which row a Record becomes in the file. See docs/TELEMETRY_FORMAT.md
+ * @brief Which row a Record becomes in the file
  */
 enum class RecordKind : std::uint8_t {
     sample,         // S row: Record::count floats in Record::values

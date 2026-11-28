@@ -6,7 +6,7 @@
 
 #include "sapphirelib/telemetry/record.hpp"
 
-// encodes telemetry Records as lines of SLT v1 (docs/TELEMETRY_FORMAT.md). Every format function
+// encodes telemetry Records as lines of SLT v1. Every format function
 // appends to a caller-owned buffer (out, with size bytes free) and returns how many bytes it
 // appended, not counting a NUL. When the line doesn't fit it returns 0, and the caller doesn't
 // advance its fill mark, so the writer can flush and retry without ever writing half a line
@@ -36,7 +36,7 @@ struct FileHeader {
 };
 
 /**
- * @brief Writer counters for an H row. See docs/TELEMETRY_FORMAT.md for each key
+ * @brief Writer counters for an H row
  */
 struct WriterStats {
     std::uint32_t rows = 0;

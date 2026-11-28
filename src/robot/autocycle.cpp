@@ -2,7 +2,7 @@
  * \file autocycle.cpp
  *
  * The auto cycle (see autocycle.hpp), written as an autonomous routine is
- * (autons.cpp, docs/QUICKSTART.md), and run in the background with
+ * (autons.cpp), and run in the background with
  * runAsync() so opcontrol's loop keeps going around it: the macros keep the
  * lift and claw on the driver's buttons, and update() watches A and the
  * sticks, ending it with cancelMotion().

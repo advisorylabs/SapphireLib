@@ -1,7 +1,7 @@
 // Host-side golden test for sapphirelib::telemetry's SLT v1 encoder, no
 // PROS/embedded dependencies. Every expected string here is byte-for-byte
-// what the robot writes to the SD card, and what docs/TELEMETRY_FORMAT.md
-// and tools/telemetry/slt_read.py promise; kGoldenFile below is also embedded
+// what the robot writes to the SD card, and what
+// tools/telemetry/slt_read.py promises; kGoldenFile below is also embedded
 // in slt_read.py's --selftest, so the encoder and the reference parser are
 // held to the same bytes.
 //

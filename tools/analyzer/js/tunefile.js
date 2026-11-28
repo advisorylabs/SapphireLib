@@ -259,7 +259,7 @@
       '# SapphireLib tuning profile: the robot loads it from the SD card at startup',
       '# (/usd/sl/TUNE.CFG). Written by the SapphireLib tools; safe to edit by hand.',
       '# One key=value per line; # starts a comment. One bad line and the robot uses',
-      '# none of it, and says so on its Home page. See docs/TUNING.md.',
+      '# none of it, and says so on its Home page.',
       `format=${FORMAT_VERSION}`,
       `rev=${profile.revision}`,
     ];

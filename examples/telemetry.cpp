@@ -7,8 +7,7 @@
  * the battery, a custom channel recorded from driver control, and event
  * markers, one file per recording, for tuning and troubleshooting off the
  * robot. Recording starts with the Home page's Start log button, and on its
- * own whenever a competition switch or the field is plugged in. docs/TELEMETRY_FORMAT.md is the file format (and what each column
- * means for tuning); open the files in tools/analyzer/index.html to see what
+ * own whenever a competition switch or the field is plugged in. Open the files in tools/analyzer/index.html to see what
  * went wrong in a match, replay it, and tune from it, or read them with
  * tools/telemetry/slt_read.py.
  *

@@ -128,7 +128,7 @@ struct LoggerStatus {
 /**
  * @brief Records PIDs, the pose, motor health, your own values, and events to the SD card
  *
- * One file per recording (docs/TELEMETRY_FORMAT.md), for the telemetry analyzer. By default a
+ * One file per recording, for the telemetry analyzer. By default a
  * recording runs from start() to the end of the program; LoggerConfig::recordAtStart = false waits
  * for startRecording() (a button) or for competition control to connect. Between recordings the
  * file is closed and nothing is recorded. It never slows the code it records: recording copies 64

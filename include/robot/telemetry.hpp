@@ -2,8 +2,7 @@
  * \file robot/telemetry.hpp
  *
  * The robot's SD-card log: which channels it records and where the files go.
- * The file format, and what every channel below means for tuning, is in
- * docs/TELEMETRY_FORMAT.md.
+ * The file format is SLT v1 (csv_format.hpp, tools/telemetry/slt_read.py).
  *
  * Team 96671H: Hitmen
  */

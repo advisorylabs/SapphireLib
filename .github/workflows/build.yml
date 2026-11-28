@@ -24,7 +24,7 @@ jobs:
       # The kernel template (headers, libpros.a, linker scripts, common.mk) and
       # project.pros are committed, so there's no project to create. The build
       # needs two things that aren't in the repo: the ARM GCC that PROS ships
-      # (see docs/SETUP.md) and firmware/liblvgl.a, which `firmware/*.a` in
+      # and firmware/liblvgl.a, which `firmware/*.a` in
       # .gitignore keeps out.
       - name: Cache ARM toolchain
         id: toolchain-cache

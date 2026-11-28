@@ -66,7 +66,7 @@
    * the standard deviation); the claw's geometry is macros.js's claw (a guess: a Pin 1.6in across,
    * caught anywhere from 1.5in behind to 1in ahead of the jaws' middle, 3.4in ahead of the
    * sensor); the valve is macros.js's kPistonMs, plus a guess at its spread; the rule is
-   * macros.cpp's. Measure yours (docs/NEW_CHASSIS.md).
+   * macros.cpp's. Measure yours.
    */
   function defaults() {
     return {

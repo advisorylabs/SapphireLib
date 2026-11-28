@@ -5,7 +5,7 @@
  * brain screen. autonomous() runs whichever one is picked there (see
  * runSelectedAuton() in screen.cpp); so does X+UP off the field.
  *
- * Writing a routine (docs/QUICKSTART.md has every function):
+ * Writing a routine:
  *   1. Write it below as a plain function, starting with setPose() at the
  *      spot the robot starts: field inches, the middle of the field is
  *      (0, 0), heading 0 faces +y and 90 faces +x. The test routines here
@@ -43,7 +43,7 @@ namespace macros = robot::macros;
 
 void doNothing() {}
 
-// Tuning the drive and turn PIDs (docs/TUNING.md): a straight drive, a
+// Tuning the drive and turn PIDs: a straight drive, a
 // ladder of turns from big to small, and back. Each should stop on target
 // without creeping or oscillating. Needs about 4ft clear ahead.
 void tuningTest() {

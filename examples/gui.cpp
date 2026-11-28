@@ -6,8 +6,7 @@
  * match), and OdometryPage (live pose visualization), on top of a
  * holonomic chassis. Also shows the minimal odom::Odometry wiring needed to
  * feed OdometryPage and the pose motions, using drive encoders as the
- * forward-distance fallback (no dedicated tracking wheels), see
- * docs/ROADMAP.md Phase 2 for the other three supported sensor configs.
+ * forward-distance fallback (no dedicated tracking wheels).
  *
  * Not built into the program (the Makefile only compiles src/), but
  * `make check-examples` compiles it against the current headers so it can't
@@ -63,8 +62,8 @@ HolonomicDrivetrain& drivetrain() {
 /// the front-left drive motor a second time (safe: reading a motor's position
 /// from more than one object is fine, only *commanding* it from more than one
 /// would conflict) as the "IMU + drive encoders only" fallback config. Swap in
-/// a RotationTrackingWheel instead if you have a dedicated tracking wheel,
-/// see docs/ROADMAP.md Phase 2. It shares the drivetrain's IMU rather than
+/// a RotationTrackingWheel instead if you have a dedicated tracking wheel.
+/// It shares the drivetrain's IMU rather than
 /// opening a second sensor object on the same port, so calling this also
 /// builds the drivetrain first if nothing has yet.
 Odometry& odometry() {

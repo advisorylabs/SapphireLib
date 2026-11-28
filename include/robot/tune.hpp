@@ -4,8 +4,7 @@
  * TUNE.CFG: tuned values on the SD card, loaded once at startup, so what the
  * simulator's MCL tuner and the telemetry analyzer's PID refinement propose
  * runs without rebuilding. The file's format is in
- * include/sapphirelib/tuning/tune_profile.hpp, and the whole workflow in
- * docs/TUNING.md.
+ * include/sapphirelib/tuning/tune_profile.hpp.
  *
  * The values in the code (devices.cpp, macros.cpp, LocalizerConfig's
  * defaults) stay the fallback: with no card, no file, or a file with any bad

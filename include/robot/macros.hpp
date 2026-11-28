@@ -414,8 +414,7 @@ double driveMaxVolts();
 /// Logs the lift to `logger`: its PID's every step (channel "lift") and
 /// what each update actually commanded (channel "lift.act": target and
 /// position in motor degrees, the volts sent after gravity feedforward and
-/// the clamp, and which branch of the control law ran, see
-/// docs/TELEMETRY_FORMAT.md), and the macros' own state every tick (channel
+/// the clamp, and which branch of the control law ran), and the macros' own state every tick (channel
 /// "mech"). Call from initialize(), before startLift(): it attaches the PID's
 /// observer and the lift's step listener, neither of which is synchronized
 /// with the lift's task. Without it, nothing is logged and nothing else

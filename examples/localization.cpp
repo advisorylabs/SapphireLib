@@ -8,8 +8,7 @@
  * Nothing about the motions changes: they read odometry's pose as always, and
  * the localizer corrects that pose underneath them.
  *
- * See docs/LOCALIZATION.md for how it works and how to tune it, and
- * tools/sim for a simulator running the same math, where every setting can be
+ * See tools/sim for a simulator running the same math, where every setting can be
  * tried without a robot.
  *
  * Not built into the program (the Makefile only compiles src/), but

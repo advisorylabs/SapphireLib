@@ -7,7 +7,7 @@
  * routine starts a mechanism at one of its points, without the robot slowing
  * down. Then branching, which needs the drivetrain's own followTrajectory():
  * picking between plans made up front, with a stop at the decision point or
- * at speed. See docs/TRAJECTORIES.md.
+ * at speed.
  *
  * Not built into the program (the Makefile only compiles src/), but
  * `make check-examples` compiles it against the current headers so it can't
@@ -88,7 +88,7 @@ void rush() {
     intake.move_voltage(0);
 }
 
-// --- Branching (docs/TRAJECTORIES.md#branching) ---
+// --- Branching ---
 //
 // Two ways to pick between paths on a sensor, both robot-relative: the routine sets where the
 // robot sits as (0, 0) facing 0. The front sensor picks the branch: something within 24in, swerve

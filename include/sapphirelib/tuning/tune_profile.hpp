@@ -24,7 +24,7 @@
 //
 // The robot program names which pid.*, model.* and other keys it understands (TuneSchema); mcl.*
 // keys are LocalizerConfig fields by path (localizer_config.hpp). A file is used whole or not at
-// all: one bad line rejects it, so the robot never runs half a profile. See docs/TUNING.md
+// all: one bad line rejects it, so the robot never runs half a profile.
 
 namespace sapphirelib::tuning {
 

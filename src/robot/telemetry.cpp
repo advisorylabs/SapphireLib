@@ -107,7 +107,7 @@ void startTelemetry() {
     //    map says it should read from the estimate (e, inf if nothing in
     //    range), and how fast it was closing on what it points at (v, in/s).
     //    What the simulator's Tune tab fits the sensor model, the latency and
-    //    the tracking wheels' scale from (docs/TUNING.md);
+    //    the tracking wheels' scale from it;
     //  - "mcl.state": what the analyzer's replay draws and explains: the
     //    particles' covariance (in^2, for the uncertainty ellipse), recovery's
     //    fit (1 is a perfect fit) and its fast average over its slow one,

@@ -59,8 +59,7 @@ namespace robot::vision {
 /// slow to report its names).
 void initialize();
 
-/// Logs every frame a PinSight looks at (channel "vision", see
-/// docs/TELEMETRY_FORMAT.md). Call once from startTelemetry(), before the
+/// Logs every frame a PinSight looks at (channel "vision"). Call once from startTelemetry(), before the
 /// logger starts. Without it nothing is logged and nothing else changes.
 void attachTelemetry(sapphirelib::telemetry::Logger& logger);
 

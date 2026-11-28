@@ -4,8 +4,7 @@
  * Writing autonomous routines with sapphirelib/auton/auton.hpp on a holonomic
  * chassis with two tracking wheels and four distance sensors: use() once in
  * initialize(), routines as plain lists of calls, the brain screen's selector
- * remembering the pick, and a background motion timing an intake. See
- * docs/QUICKSTART.md for every function.
+ * remembering the pick, and a background motion timing an intake.
  *
  * Not built into the program (the Makefile only compiles src/), but
  * `make check-examples` compiles it against the current headers so it can't

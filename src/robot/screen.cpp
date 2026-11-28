@@ -230,7 +230,7 @@ void buildScreen() {
     };
     // However many the lift has, lettered as the controller's LEFT readout
     // letters them. The bottom switch and the pistons are on 3-wire ports,
-    // which this can't check: debug mode can (docs/NEW_CHASSIS.md, step 1).
+    // which this can't check: debug mode can.
     for (std::size_t i = 0; i < ports::kLiftMotors.size(); ++i) {
         checks.push_back(check(std::string("Lift motor ") + static_cast<char>('A' + i),
                                ports::kLiftMotors[i], DeviceKind::motor));

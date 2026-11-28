@@ -1,7 +1,7 @@
 /*
  * SapphireLib simulator: recorder.js
  *
- * Writes a simulated run as the robot would log it (docs/TELEMETRY_FORMAT.md):
+ * Writes a simulated run as the robot would log it:
  * the same channels src/robot/telemetry.cpp records for odometry, the
  * localizer and followTrajectory() ("odom", "chassis", "mcl", "mcl.beams",
  * "mcl.state", "mcl.pts", "traj.plan", "traj", with followTrajectory()'s
