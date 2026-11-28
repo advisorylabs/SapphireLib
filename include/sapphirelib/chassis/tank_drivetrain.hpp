@@ -172,8 +172,11 @@ public:
     /**
      * @brief Drive straight forward or backward a distance
      *
-     * Uses the drive encoders, with IMU heading correction. Measures from where the encoders read
-     * when it starts, without taring them
+     * Measures by the tracking wheels when setOdometry() has given it odometry: the distance along
+     * the way the robot faced at the start, from odometry's raw pose (no localizer correction).
+     * Without odometry, by the drive encoders, from where they read when it starts, without taring
+     * them. The encoders also count the gears' backlash, which the PID chases at the stop. IMU
+     * heading correction either way
      *
      * @param inches distance to drive, in inches. Negative drives backward
      * @param exit when the motion ends. errorThreshold is in inches
@@ -192,9 +195,9 @@ public:
     /**
      * @brief How far the drive wheels have rolled forward, by their encoders. Thread-safe
      *
-     * What driveDistance() measures with: both sides' average, in inches by the drive wheel
-     * diameter and gear ratio. Cumulative since the motors were last tared, so take the difference
-     * over a run
+     * What driveDistance() measures with when it has no odometry: both sides' average, in inches by
+     * the drive wheel diameter and gear ratio. Cumulative since the motors were last tared, so take
+     * the difference over a run
      *
      * @return double distance, in inches. Negative is backward
      */
@@ -212,7 +215,7 @@ public:
     /**
      * @brief Change the drive wheel diameter, e.g. after calibrating it. Thread-safe
      *
-     * driveDistance() measures with it from its next reading. Not saved: put it in
+     * forwardTravelIn() measures with it from its next reading. Not saved: put it in
      * DrivetrainConfig::wheelDiameterIn to keep it. See odom::calibrateWheelDiameterIn()
      *
      * @param wheelDiameterIn the new diameter, in inches. Ignored unless above 0
@@ -258,8 +261,10 @@ public:
      * not circled. By default it backs up instead of spinning around when the point is more than
      * 90 degrees behind; a forward or reverse direction turns that end toward the point however
      * far round it is, and gives way to the shorter one within a few inches so an overshoot backs
-     * (or creeps) onto the point instead of turning around. Doesn't control the final heading;
-     * see moveToPose()
+     * (or creeps) onto the point instead of turning around. Once it's within
+     * motion::kPointHoldRadiusIn and aimed to pass close by, it stops steering and drives straight
+     * on along the heading it has there, backing up if it goes past (see
+     * motion::holdsHeadingAtPoint()). Doesn't control the final heading; see moveToPose()
      *
      * @param xIn target x, in inches
      * @param yIn target y, in inches
@@ -476,9 +481,19 @@ public:
     /**
      * @brief Stop the drivetrain
      *
+     * The mode stays set afterwards: a motor sent exactly 0V brakes by it, so driving from the
+     * sticks after a motion should setBrakeMode(BrakeMode::coast) first
+     *
      * @param mode brake mode to stop with. brake by default
      */
     void stop(BrakeMode mode = BrakeMode::brake);
+
+    /**
+     * @brief Set the brake mode every drive motor uses at exactly 0V, without stopping them
+     *
+     * @param mode coast, brake, or hold
+     */
+    void setBrakeMode(BrakeMode mode);
 
     /**
      * @brief Get the drivetrain's IMU, to share with an odom::Odometry instead of opening a second

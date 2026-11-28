@@ -91,8 +91,8 @@ void phaseText(std::uint8_t status, char* out, std::size_t size) {
 // registration
 
 Logger::Logger(LoggerConfig config)
-    : config_(config),
-      policy_(config.recordAtStart, config.recordUnderCompetition, config.competitionStopDelayMs) {
+    : config_(config), policy_(config.recordAtStart, config.recordUnderCompetition,
+                               config.competitionStopDelayMs, config.routineTailMs) {
     if (config_.directory == nullptr) config_.directory = LoggerConfig{}.directory;
     if (config_.robotName == nullptr) config_.robotName = "";
     // a zero period would make that task spin
@@ -297,6 +297,21 @@ void Logger::startRecording() {
 }
 
 void Logger::stopRecording() { request_.store(RecordingRequest::stop, std::memory_order_release); }
+
+bool Logger::startRoutineRecording() {
+    // not started_, which needs registrationMutex_: a routine's task can be deleted at any moment
+    if (state_.load(std::memory_order_acquire) == LoggerState::stopped) return false;
+    request_.store(RecordingRequest::startRoutine, std::memory_order_release);
+    // the sampler takes the request on its next tick; a few periods' slack for a busy brain
+    const std::uint32_t waitMs = 4 * config_.samplePeriodMs + 20;
+    const std::uint32_t startMs = sapphirelib::millis();
+    while (!recording() && sapphirelib::millis() - startMs < waitMs) pros::delay(1);
+    return recording();
+}
+
+void Logger::stopRoutineRecording() {
+    request_.store(RecordingRequest::stopRoutine, std::memory_order_release);
+}
 
 bool Logger::recording() const { return recording_.load(std::memory_order_acquire); }
 

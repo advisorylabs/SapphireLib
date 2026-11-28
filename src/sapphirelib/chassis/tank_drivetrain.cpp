@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 #include "pros/rtos.hpp"
@@ -88,6 +89,51 @@ motion::MotionResult abortMotion(const char* kind, const char* why) {
     telemetry::event("motion", "start,%s", kind);
     return finishMotion(kind, motion::MotionResult{.reason = motion::ExitReason::aborted});
 }
+
+// how far the robot has driven along the way it faced when this was made, by odometry's raw pose:
+// the tracking wheels, which only roll when the chassis does. driveDistance() measures with it.
+// The drive motors' encoders also count the gears' backlash: at a stop they rocked +-0.15in at
+// 14Hz while the chassis glided to rest (SL000133-136), and the PID's derivative chasing that sent
+// up to +-11V. Raw, so a localizer correction easing in isn't travel. A setPose() part way (a wall
+// reset from another task) keeps what had been driven and measures on from the new pose
+class RawTravel {
+public:
+    explicit RawTravel(const odom::Odometry& odometry) : odometry_(odometry) {
+        const odom::Odometry::Snapshot first = odometry.snapshot();
+        start_ = first.rawPose;
+        last_ = first.rawPose;
+        headingDeg_ = first.rawPose.headingDeg;
+        resetCount_ = first.resetCount;
+    }
+
+    double inches() {
+        const odom::Odometry::Snapshot snapshot = odometry_.snapshot();
+        if (snapshot.resetCount != resetCount_) {
+            // a new frame, which may be turned from the old: the way it measures along turns with
+            // it (by the jump in heading, since the robot hardly turns in a tick)
+            bankedIn_ += along(last_);
+            headingDeg_ += snapshot.rawPose.headingDeg - last_.headingDeg;
+            start_ = snapshot.rawPose;
+            resetCount_ = snapshot.resetCount;
+        }
+        last_ = snapshot.rawPose;
+        return bankedIn_ + along(last_);
+    }
+
+private:
+    double along(const odom::Pose& pose) const {
+        const double headingRad = headingDeg_ * kDegToRad;
+        return (pose.xIn - start_.xIn) * std::sin(headingRad) +
+               (pose.yIn - start_.yIn) * std::cos(headingRad);
+    }
+
+    const odom::Odometry& odometry_;
+    odom::Pose start_;
+    odom::Pose last_;
+    double headingDeg_ = 0.0;
+    double bankedIn_ = 0.0;
+    std::uint32_t resetCount_ = 0;
+};
 
 } // namespace
 
@@ -191,10 +237,14 @@ double TankDrivetrain::sideAverageDegrees() const {
 }
 
 motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions exit) {
+    // the tracking wheels when there's odometry (see RawTravel), the drive encoders without
+    const odom::Odometry* odometry = odometry_;
     telemetry::event("motion",
-                     "start,driveDistance,target_in=%.3f,threshold=%.3f,settle_ms=%u,timeout_ms=%u",
+                     "start,driveDistance,target_in=%.3f,threshold=%.3f,settle_ms=%u,timeout_ms=%u,"
+                     "by=%s",
                      inches, exit.errorThreshold, static_cast<unsigned>(exit.settleTimeMs),
-                     static_cast<unsigned>(exit.timeoutMs));
+                     static_cast<unsigned>(exit.timeoutMs),
+                     odometry != nullptr ? "odometry" : "encoders");
 
     // rotation frame, so a setPose() from another task doesn't look like a heading error
     const double startHeading = rotationHeadingDeg();
@@ -203,6 +253,8 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
     // any MotorGroupTrackingWheel on these motors and make odometry jump
     const CompetitionWatch watch;
     const double startDegrees = sideAverageDegrees();
+    std::optional<RawTravel> tracked;
+    if (odometry != nullptr) tracked.emplace(*odometry);
     drivePID_.reset();
 
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
@@ -214,7 +266,8 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
     bool everReached = false;
 
     while (true) {
-        const double traveledInches = degreesToInches(sideAverageDegrees() - startDegrees);
+        const double traveledInches =
+            tracked ? tracked->inches() : degreesToInches(sideAverageDegrees() - startDegrees);
         const double error = inches - traveledInches;
         reached = pushFloorReached(reached, error, exit.errorThreshold);
 
@@ -275,7 +328,8 @@ motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitCondit
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
-        reached = pushFloorReached(reached, error, exit.errorThreshold);
+        // on into the threshold, see kTurnFloorReach
+        reached = pushFloorReached(reached, error, kTurnFloorReach * exit.errorThreshold);
 
         // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
         // as the measurement. derivativeOnMeasurement must stay false for this
@@ -339,6 +393,9 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
     // whether a forced direction has given way to the shorter one (see kFreeSteerRadiusIn).
     // Latched until a bump takes it twice as far out, so it doesn't flap at the edge
     bool freeSteering = false;
+    // whether it's holding its heading onto the point (motion::holdsHeadingAtPoint()), and which
+    bool holding = false;
+    double heldHeadingDeg = 0.0;
     // whether the push floor is off, see pushFloorReached(); whether it has been within its
     // threshold yet, see keepSpeed()
     bool reached = false;
@@ -362,20 +419,42 @@ motion::MotionResult TankDrivetrain::approachPoint(double xIn, double yIn,
         const motion::SteeringError steer = motion::steerToward(
             targetBearingDeg, pose.headingDeg,
             forced ? direction : motion::DriveDirection::automatic);
-        // a point well off to the side turns before it drives, rather than arcing round it: none
-        // of the drive at 90 degrees off and past, and the push floor scaled the same way.
-        // Whichever the direction: left at full drive in automatic, a point 90 degrees to the
-        // side was circled in the simulator, the robot arriving 65 degrees past it (tools/sim)
-        const double alignment = std::max(0.0, std::cos(steer.headingErrorDeg * kDegToRad));
+        // right by the point, straight on along the heading it has there instead of steering
+        // after a bearing that swings round as it passes
+        const bool nowHolding = motion::holdsHeadingAtPoint(
+            holding, distanceIn, steer.headingErrorDeg, exit.errorThreshold);
+        if (nowHolding != holding) {
+            turnPID_.reset(); // the turn error jumps: no derivative kick
+            heldHeadingDeg = pose.headingDeg;
+        }
+        holding = nowHolding;
         reached = pushFloorReached(reached, distanceIn, exit.errorThreshold);
-        const double floorVolts = alignment * config_.minForwardVolts;
-        const double drive =
-            withPushFloor(alignment * keepSpeed(drivePID_.update(distanceIn, 0.0), distanceIn,
-                                                exit.minVolts, everReached),
-                          distanceIn, floorVolts, reached);
+        double forwardOutput = 0.0;
+        double turnOutput = 0.0;
+        if (holding) {
+            // what's left along the way it faces, backing up if it's gone past
+            const double aheadIn =
+                distanceIn *
+                std::cos(wrapDegrees180(targetBearingDeg - pose.headingDeg) * kDegToRad);
+            forwardOutput = withPushFloor(
+                keepSpeed(drivePID_.update(aheadIn, 0.0), aheadIn, exit.minVolts, everReached),
+                aheadIn, config_.minForwardVolts, reached);
+            turnOutput = turnPID_.update(wrapDegrees180(heldHeadingDeg - pose.headingDeg), 0.0);
+        } else {
+            // a point well off to the side turns before it drives, rather than arcing round it:
+            // none of the drive at 90 degrees off and past, and the push floor scaled the same
+            // way. Whichever the direction: left at full drive in automatic, a point 90 degrees
+            // to the side was circled in the simulator, the robot arriving 65 degrees past it
+            const double alignment = std::max(0.0, std::cos(steer.headingErrorDeg * kDegToRad));
+            const double floorVolts = alignment * config_.minForwardVolts;
+            const double drive =
+                withPushFloor(alignment * keepSpeed(drivePID_.update(distanceIn, 0.0), distanceIn,
+                                                    exit.minVolts, everReached),
+                              distanceIn, floorVolts, reached);
+            forwardOutput = steer.direction * drive;
+            turnOutput = turnPID_.update(steer.headingErrorDeg, 0.0);
+        }
         everReached = everReached || distanceIn <= exit.errorThreshold;
-        const double forwardOutput = steer.direction * drive;
-        const double turnOutput = turnPID_.update(steer.headingErrorDeg, 0.0);
 
         const SideVolts sides =
             capSides(forwardOutput + turnOutput, forwardOutput - turnOutput, exit.maxVolts);
@@ -761,9 +840,13 @@ motion::MotionResult TankDrivetrain::followTrajectory(const motion::Trajectory& 
     return followTrajectory(trajectory, *odometry_, config);
 }
 
-void TankDrivetrain::stop(BrakeMode mode) {
+void TankDrivetrain::setBrakeMode(BrakeMode mode) {
     left_.setBrakeMode(mode);
     right_.setBrakeMode(mode);
+}
+
+void TankDrivetrain::stop(BrakeMode mode) {
+    setBrakeMode(mode);
     left_.brake();
     right_.brake();
 

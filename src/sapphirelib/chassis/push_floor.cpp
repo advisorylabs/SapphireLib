@@ -12,10 +12,13 @@ bool pushFloorReached(bool reached, double error, double threshold) {
 }
 
 double withPushFloor(double volts, double error, double minVolts, bool reached) {
-    if (reached || !(minVolts > 0.0) || volts * error < 0.0 || std::fabs(volts) >= minVolts) {
-        return volts;
-    }
-    return std::copysign(minVolts, error);
+    if (reached || !(minVolts > 0.0)) return volts;
+    // what the output lacks of the floor either way, added toward the error: minVolts pushing, and
+    // braking under minVolts eased off by as much, so a PID output crossing 0 doesn't jump the
+    // motors by minVolts
+    const double shortfall = minVolts - std::fabs(volts);
+    if (!(shortfall > 0.0)) return volts;
+    return volts + std::copysign(shortfall, error);
 }
 
 } // namespace sapphirelib::chassis

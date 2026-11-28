@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "sapphirelib/input/controller.hpp"
 #include "sapphirelib/telemetry/logger.hpp"
 
@@ -24,7 +26,10 @@ sapphirelib::telemetry::Logger& logger();
 /// ("drive", "turn", and approach()'s "trackFwd" and "trackTurn"), the
 /// localizer ("mcl", "mcl.beams", "mcl.state", "mcl.pts"), the odometry pose
 /// ("odom"), the drivetrain's applied axis volts ("chassis"; strafe_v is
-/// always 0 on the tank), the battery ("batt"), every motor's health
+/// always 0 on the tank), the IMU's acceleration, rotation rates, pitch and
+/// roll ("imu"), followTrajectory()'s plan and reference ("traj.plan",
+/// "traj"), the battery
+/// ("batt"), every motor's health
 /// ("motor.*"), the driver's controller ("driver", see logDriver()), and the
 /// macros' channels (macros::attachTelemetry(): "lift", "lift.act", "mech"),
 /// then starts the logger's tasks.
@@ -44,5 +49,14 @@ void startTelemetry();
 /// either this (connected drops to 0) or everything downstream of it, and the
 /// log should say which.
 void logDriver(const sapphirelib::input::Controller& controller);
+
+/// Runs `routine`, and off the field (no competition switch or field
+/// connected) logs it to a file of its own, from just before it starts to a
+/// second after it ends (LoggerConfig::routineTailMs), so the robot settling
+/// after its last stop is in it too: one SL file per X+UP auton or PID page
+/// Run Test. Under competition control the match is already recording; with
+/// a recording already running (the Home page's Start log) the run lands in
+/// that one instead.
+void recordRun(const std::function<void()>& routine);
 
 } // namespace robot

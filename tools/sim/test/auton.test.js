@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const SIM = require('../js/sim.js');
 const A = require('../js/auton.js');
+const R = require('../js/robot.js');
 const { TOUR_CHAIN } = require('../js/routines.js');
 
 // Runs routine(a, sim) as an autonomous routine with the robot really at `start`, calling
@@ -307,6 +308,67 @@ test('on a tank, moveToPoint() turns onto a point beside it instead of circling 
   assert.ok(headingOff(backed.headingDeg, 0) < 25, `facing ${backed.headingDeg.toFixed(1)}`);
 });
 
+test('on a tank, moveToPoint() drives the last inches straight on instead of steering after the point', () => {
+  // half an inch to the side, 24in out. Steering after the point's bearing to the end, the robot
+  // spun at full turn as it passed it (SL000120-123: 12V of turn in the settle, 200 deg/s into the
+  // next motion)
+  let worstTurnV = 0;
+  let headingAtHoldDeg = null;
+  const sim = run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    yield* a.moveToPoint(0.5, -16);
+  }, {
+    during: (s) => {
+      const t = s.world.truth;
+      const distanceIn = Math.hypot(0.5 - t.xIn, -16 - t.yIn);
+      if (distanceIn > 3) return;
+      if (headingAtHoldDeg === null) headingAtHoldDeg = t.headingDeg;
+      worstTurnV = Math.max(worstTurnV, Math.abs(s.robot.drivetrain.applied.turn));
+    },
+  });
+  const t = sim.world.truth;
+  assert.ok(Math.hypot(t.xIn - 0.5, t.yIn + 16) < 1, `at (${t.xIn.toFixed(2)}, ${t.yIn.toFixed(2)})`);
+  assert.ok(worstTurnV < 1.5, `${worstTurnV.toFixed(2)}V of turn in the last 3in`);
+  assert.ok(headingOff(t.headingDeg, headingAtHoldDeg) < 1, `turned ${headingOff(t.headingDeg, headingAtHoldDeg).toFixed(2)} degrees in the last 3in`);
+});
+
+test('holdsHeadingAtPoint() matches boomerang_math_test.cpp', () => {
+  const { holdsHeadingAtPoint, kPointHoldRadiusIn } = R;
+  assert.equal(kPointHoldRadiusIn, 6.0);
+  // within the radius, 2 degrees off at 5in: straight on passes 0.17in from it
+  assert.equal(holdsHeadingAtPoint(false, 5.0, 2.0, 1.0), true);
+  // too far out yet
+  assert.equal(holdsHeadingAtPoint(false, 6.5, 0.0, 1.0), false);
+  // aimed to pass 0.87in off (10 degrees at 5in): more than half the threshold, so it steers on
+  assert.equal(holdsHeadingAtPoint(false, 5.0, 10.0, 1.0), false);
+  // a 3in threshold (chaining) takes 1.5in of that
+  assert.equal(holdsHeadingAtPoint(false, 5.0, 10.0, 3.0), true);
+  // the point behind the end it leads with (a forced direction): never straight on to it
+  assert.equal(holdsHeadingAtPoint(false, 4.0, 179.0, 1.0), false);
+  // once holding, until twice the radius
+  assert.equal(holdsHeadingAtPoint(true, 11.9, 60.0, 1.0), true);
+  assert.equal(holdsHeadingAtPoint(true, 12.1, 0.0, 1.0), false);
+});
+
+test('on a tank, turnTo() pushes on into its threshold, and ends nearer than the threshold', () => {
+  // the push floor cut at the 2 degree threshold, the tank stopped 1.2 to 1.8 degrees short
+  // (SL000120-123), and this ladder (autons.cpp's tuningTest()) up to 1.54; it pushes on to 1
+  // degree now (push_floor.hpp's kTurnFloorReach). On the tank's measured turn, which Auto-Tune
+  // designs devices.cpp's turn gains from
+  const ends = [];
+  run(START, function* (a, s) {
+    a.setPose(0, -40, 0);
+    for (const heading of [90, 135, 150, 160, 165, 0]) {
+      const result = yield* a.turnTo(heading);
+      ends.push({ heading, reason: result.reason, offDeg: headingOff(s.robot.imu.getHeadingDeg(), heading) });
+    }
+  }, { tweak: (o) => { o.world.models.turn = { kS: 1.207, kV: 0.01855, kA: 0.00271 }; } });
+  for (const e of ends) {
+    assert.equal(e.reason, 'settled', `turnTo(${e.heading})`);
+    assert.ok(e.offDeg <= 0.75, `turnTo(${e.heading}) ended ${e.offDeg.toFixed(2)} degrees off`);
+  }
+});
+
 test('on a tank, moveToPose() curves into the pose', () => {
   const sim = run(START, function* (a) {
     a.setPose(0, -40, 0);
@@ -332,6 +394,30 @@ test('on a tank, drive() turns back onto its heading after a knock', () => {
   });
   assert.ok(knocked > 5, `knocked ${knocked.toFixed(1)} degrees`);
   assert.ok(headingOff(sim.world.truth.headingDeg, 0) < 1.5, `ended facing ${sim.world.truth.headingDeg.toFixed(2)}`);
+});
+
+test('on a tank, drive() measures by the tracking wheels, and a setPose() part way leaves its end where it was', () => {
+  // the drive encoders also count the gears' backlash, which the PID chased at the stop
+  // (SL000133-136), so it goes by odometry's raw pose (tank_drivetrain.cpp's RawTravel). A
+  // setPose() 0.5s in, into a frame turned 90 degrees, keeps what it had driven
+  let result = null;
+  let moved = false;
+  const sim = run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    result = yield* a.drive(36);
+  }, {
+    during: (s) => {
+      if (s.world.timeMs === 500) {
+        moved = s.world.truth.yIn > -36;
+        s.robot.odometry.setPose({ xIn: 50, yIn: 50, headingDeg: 90 });
+      }
+    },
+  });
+  assert.ok(moved, 'it was under way when the pose was set');
+  assert.equal(result.reason, 'settled');
+  const drovenIn = sim.world.truth.yIn + 40;
+  assert.ok(Math.abs(drovenIn - 36) < 1.5, `drove ${drovenIn.toFixed(2)}in`);
+  assert.ok(Math.abs(sim.world.truth.xIn) < 1.5, `ended ${sim.world.truth.xIn.toFixed(2)}in to the side`);
 });
 
 test('on a tank, strafe() says so and leaves the robot where it is', () => {

@@ -35,34 +35,34 @@ TankDrivetrain& drivetrain() {
     // in the middle, so it turns about the middle pair and the traction wheels
     // keep it from being pushed sideways. Blue 600rpm cartridges geared down
     // to 450rpm at the wheels (kDriveGearRatio): the gearset must match the
-    // cartridges, since driveDistance() turns their encoder degrees into
+    // cartridges, since forwardTravelIn() turns their encoder degrees into
     // inches by it and the ratio.
     static TankDrivetrain instance(
         {ports::kFrontLeft, ports::kBackLeft}, {ports::kFrontRight, ports::kBackRight},
         Gearset::blue, ports::kImu,
         // The min*Volts push a motion on until it's first within its exit
         // threshold, over what starts the robot moving that way from rest
-        // (more than the axis model's kS, measured moving). TODO: the
-        // holonomic drive's numbers, a starting point: on it a turn sat 5.5
-        // degrees short at 1.5V until it timed out (SL000028), and 2.5V
-        // finished 90 degree turns 1 degree short. Lower one if its motions
+        // (more than the axis model's kS, measured moving). Forward is 1.5V,
+        // over the tank's Fwd kS of 1.18V; turn is the holonomic drive's (a
+        // turn sat 5.5 degrees short at 1.5V until it timed out, SL000028, and
+        // 2.5V finished 90 degree turns 1 degree short), over the tank's Turn
+        // kS of 1.21V. TODO: check both on the tank. Lower one if its motions
         // overshoot the threshold, raise it if they still stall short.
         DrivetrainConfig{.wheelDiameterIn = kDriveWheelDiameterIn,
                          .externalGearRatio = kDriveGearRatio,
                          .headingCorrectionKP = 0.4,
-                         .minForwardVolts = 1.0,
+                         .minForwardVolts = 1.5,
                          .minTurnVolts = 2.5},
-        // The PID page's Drive and Turn entries. TODO: the holonomic drive's
-        // Auto-Tune gains, a starting point for the tank's first drives: run
-        // Auto-Tune (Fwd and Turn) on the tank and copy its gains in. kI/kD
-        // are continuous-time gains (per second), not per control tick, see
-        // PIDGains' comment. approach()'s tracking PIDs start from these too,
-        // and initDevices() gives them their own.
+        // The PID page's Drive and Turn entries: Auto-Tune's gains for the
+        // tank, designed from its Fwd and Turn models (initDevices()) for a
+        // 0.6s and 0.5s settle. kI/kD are continuous-time gains (per second),
+        // not per control tick, see PIDGains' comment. approach()'s tracking
+        // PIDs start from these too, and initDevices() gives them their own.
         /*drivePIDConfig=*/
-        PID::Config{.gains = {.kP = 2.086, .kI = 0.0, .kD = 0.396}, .outputLimit = 12.0},
+        PID::Config{.gains = {.kP = 2.962, .kI = 0.0, .kD = 0.4453}, .outputLimit = 12.0},
         /*turnPIDConfig=*/
-        PID::Config{.gains = {.kP = 0.2587, .kI = 0.0, .kD = 0.0125}, .outputLimit = 12.0},
-        /*imuHeadingScale=*/1.0);
+        PID::Config{.gains = {.kP = 0.3685, .kI = 0.0, .kD = 0.04463}, .outputLimit = 12.0},
+        /*imuHeadingScale=*/1.00351229302558);
     return instance;
 }
 
@@ -268,24 +268,20 @@ void initDevices() {
     // the bottom switch.
     macros::initialize();
 
-    // Auto-Tune's measured axis models (its readout and the SD log print
-    // them), for velocity sticks and approach(). TODO: the holonomic drive's,
-    // kept so approach() has something to run on until the tank is measured:
-    // its forward top speed is close to the tank's (about 65in/s), its turn
-    // isn't, and it had the 5.5W pair's power on top of the four 11W motors
-    // the tank has, so the tank's kA will come out higher. Run Auto-Tune's
-    // Fwd and Turn on the tank and copy them in here.
+    // Auto-Tune's measured axis models for the tank (its readout and the SD
+    // log print them), for velocity sticks and approach(): Fwd R2 0.998 with
+    // 13ms of delay, Turn R2 0.999 with 21ms.
     // TUNE.CFG's model.* lines override them below.
     chassis.setAxisModels({
-        .forward = {.kS = 0.30, .kV = 0.1698, .kA = 0.0383},
-        .turn = {.kS = 1.10, .kV = 0.0318, .kA = 0.0019},
+        .forward = {.kS = 1.178, .kV = 0.1641, .kA = 0.0313},
+        .turn = {.kS = 1.207, .kV = 0.01855, .kA = 0.00271},
     });
 
-    // approach()'s tracking PIDs (the PID page's Track F and Track T): the
-    // holonomic drive's Auto-Tune gains, a starting point like the ones in
-    // drivetrain(). TUNE.CFG's pid.* lines override these below.
-    chassis.trackingForwardPID().setGains({.kP = 2.086, .kI = 0.0, .kD = 0.396});
-    chassis.trackingTurnPID().setGains({.kP = 0.405, .kI = 0.0, .kD = 0.024});
+    // approach()'s tracking PIDs (the PID page's Track F and Track T):
+    // Auto-Tune's gains for the tank, for a 0.4s settle.
+    // TUNE.CFG's pid.* lines override these below.
+    chassis.trackingForwardPID().setGains({.kP = 6.665, .kI = 0.0, .kD = 0.7500});
+    chassis.trackingTurnPID().setGains({.kP = 0.5758, .kI = 0.0, .kD = 0.06042});
 
     // TUNE.CFG's gains, axis models and lift gravity, over the values above
     // and in macros.cpp, now that everything it sets exists and before any

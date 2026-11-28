@@ -64,13 +64,18 @@ double turned(double headingDeg, double byDeg) {
     return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
 }
 
+// A Run Test that, off the field, logs to a file of its own (recordRun()).
+std::function<void()> recorded(void (*test)()) {
+    return [test] { recordRun(test); };
+}
+
 // Round-trip test motions for PidTunerPage: repeated "Run Test" taps don't
 // walk the robot off the field, since each one returns to where it started.
 void driveTuningTest() {
     drivetrain().driveDistance(24);
-    // driveDistance() is relative; it measures from wherever the encoders
-    // read when it starts, so coming back is -24, not 0 (0 would settle
-    // instantly where it already is).
+    // driveDistance() is relative; it measures from wherever the robot is
+    // when it starts, so coming back is -24, not 0 (0 would settle instantly
+    // where it already is).
     drivetrain().driveDistance(-24);
 }
 
@@ -116,7 +121,7 @@ const ApproachConfig kWheelCalibrationApproach{.cruiseInPerS = 20.0,
 
 // The calibration's drive: an approach to the point aheadIn straight ahead,
 // on the forward model. Without one (no Auto-Tune yet), driveDistance()
-// instead, which measures by the drive wheels it's calibrating: still fine,
+// instead, which measures by the vertical wheel it's calibrating: still fine,
 // since the page only compares what each wheel read against the tape, however
 // far that was.
 void wheelCalibrationDrive(double aheadIn) {
@@ -125,7 +130,7 @@ void wheelCalibrationDrive(double aheadIn) {
                               kWheelCalibrationApproach);
         return;
     }
-    SAPPHIRELIB_LOG_ERROR("tune", "wheel drive: no forward model; driving by the encoders instead");
+    SAPPHIRELIB_LOG_ERROR("tune", "wheel drive: no forward model; driveDistance() instead");
     drivetrain().driveDistance(aheadIn, {.errorThreshold = 1.0,
                                          .timeoutMs = kWheelCalibrationApproach.timeoutMs,
                                          .maxVolts = kWheelCalibrationApproach.maxVolts});
@@ -293,19 +298,21 @@ void registerTuning(PidTunerPage& page) {
             return tapMechanismCharacterization(macros::liftExperiment(), *channel);
         },
         &installLiftModel);
-    page.addController("Drive", drivetrain().drivePID(), &driveTuningTest, "Fwd", kDriveResponse);
-    page.addController("Turn", drivetrain().turnPID(), &turnTuningTest, "Turn", kTurnResponse);
-    page.addController("Lift", macros::liftMechanism().pid(), &macros::liftTuningTest, "Lift",
-                       kLiftResponse);
+    page.addController("Drive", drivetrain().drivePID(), recorded(&driveTuningTest), "Fwd",
+                       kDriveResponse);
+    page.addController("Turn", drivetrain().turnPID(), recorded(&turnTuningTest), "Turn",
+                       kTurnResponse);
+    page.addController("Lift", macros::liftMechanism().pid(), recorded(&macros::liftTuningTest),
+                       "Lift", kLiftResponse);
     // approach()'s two tracking PIDs, each designed from its own axis.
-    page.addController("Track F", drivetrain().trackingForwardPID(), &trackingTuningTest, "Fwd",
-                       kTrackingResponse);
-    page.addController("Track T", drivetrain().trackingTurnPID(), &trackingTuningTest, "Turn",
-                       kTrackingResponse);
+    page.addController("Track F", drivetrain().trackingForwardPID(), recorded(&trackingTuningTest),
+                       "Fwd", kTrackingResponse);
+    page.addController("Track T", drivetrain().trackingTurnPID(), recorded(&trackingTuningTest),
+                       "Turn", kTrackingResponse);
     // Wheel: Fwd 48in, tape it, Apply (see the Wheel size section above). The
     // drive wheels and the vertical tracking wheel are both measured by it:
-    // the drivetrain has one diameter for its wheels, and driveDistance(),
-    // the motion that measures by it, drives forward.
+    // the drivetrain has one diameter for its wheels (forwardTravelIn()),
+    // and the Fwd drive goes forward.
     page.enableWheelCalibration(
         {
             {.name = "Vertical",

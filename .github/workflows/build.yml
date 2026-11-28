@@ -121,9 +121,11 @@ jobs:
             "/tmp/$name"
           done
 
-      - name: Self-test the telemetry reader
+      - name: Self-test the telemetry reader and the motion digest
         if: ${{ !cancelled() }}
-        run: python tools/telemetry/slt_read.py --selftest
+        run: |
+          python tools/telemetry/slt_read.py --selftest
+          python tools/telemetry/motion_digest.py --selftest
 
       # PROS's file functions go straight to VEXos with no lock between tasks, so the program
       # holds telemetry::SdCardLock for every SD card call (the logger's writer,

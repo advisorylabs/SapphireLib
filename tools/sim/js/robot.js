@@ -56,9 +56,17 @@
   // point motion pushes with on each axis until it first gets within its exit threshold (see
   // atLeast()). Drivetrain.floors; all 0 leaves the motions bare PIDs. A tank never strafes
   const kPushFloorVolts = { forward: 1.0, strafe: 4.0, turn: 2.5 };
+  // push_floor.hpp's kTurnFloorReach: how far into its exit threshold turnToHeading()'s floor
+  // pushes. Off at the threshold, the tank stopped 1.2 to 1.8 degrees short of a 2 degree one
+  // (SL000120-123); and since it comes back only past twice the floor's edge, this also leaves no
+  // stretch outside the threshold where nothing pushes and the turn sits until its timeout
+  const kTurnFloorReach = 0.5;
   // tank_drivetrain.cpp's kFreeSteerRadiusIn: how close moveToPoint()'s forced direction gives way
   // to the shorter one
   const kFreeSteerRadiusIn = 3.0;
+  // boomerang_math.hpp's kPointHoldRadiusIn: how close moveToPoint() stops steering and holds its
+  // heading (holdsHeadingAtPoint())
+  const kPointHoldRadiusIn = 6.0;
   // boomerang_math.cpp's kTieDeg: backing in has to point the robot more than this much nearer
   // its carrot to be picked
   const kBoomerangTieDeg = 1.0;
@@ -72,11 +80,42 @@
     return off;
   }
 
-  // holonomic_drivetrain.cpp's atLeast(): volts raised to at least minVolts toward the error while
-  // the floor is on; never against the error (the PID braking)
+  // push_floor.cpp's withPushFloor(): volts raised to at least minVolts toward the error while the
+  // floor is on, and braking under minVolts eased off by as much as it's under, so the output
+  // crosses 0 without a step (before 2026-11-28 braking was left alone, and the tank's stops
+  // pulsed by the floor each time the derivative tipped the output across 0)
   function atLeast(volts, error, minVolts, reached) {
-    if (reached || !(minVolts > 0.0) || volts * error < 0.0 || Math.abs(volts) >= minVolts) return volts;
-    return Math.sign(error) * minVolts;
+    if (reached || !(minVolts > 0.0)) return volts;
+    const shortfall = minVolts - Math.abs(volts);
+    if (!(shortfall > 0.0)) return volts;
+    return volts + (error < 0 || Object.is(error, -0) ? -1 : 1) * shortfall;
+  }
+
+  // tank_drivetrain.cpp's RawTravel: a function giving how far the robot has driven along the way
+  // it faced when this was made, by odometry's raw pose. A setPose() part way keeps what had been
+  // driven and measures on from the new pose, the way turned with the new frame
+  function rawTravel(odometry) {
+    const first = odometry.snapshot();
+    let start = first.rawPose;
+    let last = first.rawPose;
+    let headingDeg = first.rawPose.headingDeg;
+    let resetCount = first.resetCount;
+    let bankedIn = 0;
+    const along = (pose) => {
+      const rad = headingDeg * L.kDegToRad;
+      return (pose.xIn - start.xIn) * Math.sin(rad) + (pose.yIn - start.yIn) * Math.cos(rad);
+    };
+    return () => {
+      const snapshot = odometry.snapshot();
+      if (snapshot.resetCount !== resetCount) {
+        bankedIn += along(last);
+        headingDeg += snapshot.rawPose.headingDeg - last.headingDeg;
+        start = snapshot.rawPose;
+        resetCount = snapshot.resetCount;
+      }
+      last = snapshot.rawPose;
+      return bankedIn + along(last);
+    };
   }
 
   // holonomic_drivetrain.cpp's keepSpeed(): volts raised to at least minVolts toward the error,
@@ -1167,7 +1206,7 @@
       let everReached = false;
       for (;;) {
         const error = turn.errorDeg(this.imu.getHeadingDeg());
-        reached = floorOff(reached, error, exit.errorThreshold);
+        reached = floorOff(reached, error, kTurnFloorReach * exit.errorThreshold);
         const output = keepSpeed(atLeast(this.turnPID.update(error, 0.0), error, this.floors.turn, reached),
           error, exit.minVolts, everReached);
         everReached = everReached || Math.abs(error) <= exit.errorThreshold;
@@ -1387,6 +1426,19 @@
     return { headingErrorDeg, direction: sign };
   }
 
+  /**
+   * boomerang_math.cpp's holdsHeadingAtPoint(): whether a tank's moveToPoint() stops steering
+   * at the point and drives straight on along its heading. From when it's within radiusIn,
+   * leading with the end steerToward() chose, and aimed so that straight on passes within half
+   * the exit threshold of the point, until it's back past twice radiusIn
+   */
+  function holdsHeadingAtPoint(holding, distanceIn, headingErrorDeg, thresholdIn, radiusIn = kPointHoldRadiusIn) {
+    if (holding) return distanceIn <= 2.0 * radiusIn;
+    const rad = headingErrorDeg * kDegToRad;
+    return distanceIn <= radiusIn && Math.cos(rad) > 0.0 &&
+      Math.abs(distanceIn * Math.sin(rad)) <= 0.5 * thresholdIn;
+  }
+
   /** boomerangStep(): one tick of a tank's moveToPose(). `previous` is null on the first. */
   function boomerangStep(pose, targetXIn, targetYIn, targetHeadingDeg, leadPct, settleRadiusIn, turnRadiusIn,
     previous, direction = 'automatic') {
@@ -1467,12 +1519,44 @@
     }
 
     /**
-     * driveDistance(inches, exit): straight by the drive encoders, the heading held with
-     * headingCorrectionKP as a turn (left = output + correction). Before 2026-11-22 the C++ had the
-     * correction's sign backward, turning further into a drift.
+     * driveDistance(inches, exit): straight by the tracking wheels (tank_drivetrain.cpp's
+     * RawTravel: odometry's raw pose, along the way it faced at the start; a setPose() part way
+     * keeps what had been driven), the heading held with headingCorrectionKP as a turn (left =
+     * output + correction). On the robot the drive encoders rocked through the gears' backlash at
+     * the stop and the PID's derivative chased it (SL000133-136); the world has no backlash, so
+     * here it's only the tracking wheels' own errors that differ. Before 2026-11-22 the C++ had
+     * the correction's sign backward, turning further into a drift.
      */
     *driveDistance(inches, exit = {}) {
-      return yield* super.driveDistance(inches, exit);
+      exit = exitConditions(exit, 1.0);
+      const startHeadingDeg = this.imu.getCumulativeHeadingDeg();
+      const travel = rawTravel(this.odometry);
+      this.drivePID.reset();
+      this.target = null;
+      const tracker = new ExitTracker(settleMs(exit), exit.timeoutMs, this.clock());
+      let reason = 'running';
+      let finalErrorIn = 0;
+      // whether the push floor is off, see floorOff(); whether it has been within its threshold
+      // yet, see keepSpeed()
+      let reached = false;
+      let everReached = false;
+      for (;;) {
+        const traveledIn = travel();
+        const error = inches - traveledIn;
+        reached = floorOff(reached, error, exit.errorThreshold);
+        const output = keepSpeed(atLeast(this.drivePID.update(inches, traveledIn), error, this.floors.forward, reached),
+          error, exit.minVolts, everReached);
+        everReached = everReached || Math.abs(error) <= exit.errorThreshold;
+        const correction = kHeadingCorrectionKP *
+          L.wrapDegrees180(startHeadingDeg - this.imu.getCumulativeHeadingDeg());
+        this.driveAxes(output, 0.0, correction, exit.maxVolts);
+        finalErrorIn = Math.abs(error);
+        reason = tracker.update(Math.abs(error) <= exit.errorThreshold, this.clock());
+        if (reason !== 'running') break;
+        yield;
+      }
+      if (!chainsOn(exit, reason)) this.stop();
+      return { reason, finalError: finalErrorIn, elapsedMs: tracker.elapsedMs };
     }
 
     /**
@@ -1493,6 +1577,9 @@
       let reason = 'running';
       let finalErrorIn = 0;
       let freeSteering = false;
+      // whether it's holding its heading onto the point (holdsHeadingAtPoint()), and which
+      let holding = false;
+      let heldHeadingDeg = 0;
       // whether the push floor is off, see floorOff(); whether it has been within its threshold
       // yet, see keepSpeed()
       let reached = false;
@@ -1510,16 +1597,34 @@
         }
         const forced = direction !== 'automatic' && !freeSteering;
         const steer = steerToward(bearingDeg, pose.headingDeg, forced ? direction : 'automatic');
-        // a point well off to the side turns before it drives, rather than arcing round it: none
-        // of the drive at 90 degrees off. Automatic direction too: with the drive left at full,
-        // a point 90 degrees to the side was circled, the robot arriving 65 degrees past it
-        const alignment = Math.max(0, Math.cos(steer.headingErrorDeg * kDegToRad));
+        // right by the point its bearing swings round as the robot passes it, and steering after
+        // it spun the robot at full turn (SL000120-123): straight on from there instead
+        const nowHolding = holdsHeadingAtPoint(holding, distanceIn, steer.headingErrorDeg, exit.errorThreshold);
+        if (nowHolding !== holding) {
+          this.turnPID.reset();
+          heldHeadingDeg = pose.headingDeg;
+        }
+        holding = nowHolding;
         reached = floorOff(reached, distanceIn, exit.errorThreshold);
-        const drive = atLeast(alignment * keepSpeed(this.drivePID.update(distanceIn, 0.0), distanceIn,
-          exit.minVolts, everReached), distanceIn, alignment * this.floors.forward, reached);
+        let forwardOutput;
+        let turnOutput;
+        if (holding) {
+          // what's left along the way it faces, backing up if it's gone past
+          const aheadIn = distanceIn * Math.cos(L.wrapDegrees180(bearingDeg - pose.headingDeg) * kDegToRad);
+          forwardOutput = atLeast(keepSpeed(this.drivePID.update(aheadIn, 0.0), aheadIn, exit.minVolts, everReached),
+            aheadIn, this.floors.forward, reached);
+          turnOutput = this.turnPID.update(L.wrapDegrees180(heldHeadingDeg - pose.headingDeg), 0.0);
+        } else {
+          // a point well off to the side turns before it drives, rather than arcing round it: none
+          // of the drive at 90 degrees off. Automatic direction too: with the drive left at full,
+          // a point 90 degrees to the side was circled, the robot arriving 65 degrees past it
+          const alignment = Math.max(0, Math.cos(steer.headingErrorDeg * kDegToRad));
+          forwardOutput = steer.direction * atLeast(alignment * keepSpeed(this.drivePID.update(distanceIn, 0.0),
+            distanceIn, exit.minVolts, everReached), distanceIn, alignment * this.floors.forward, reached);
+          turnOutput = this.turnPID.update(steer.headingErrorDeg, 0.0);
+        }
         everReached = everReached || distanceIn <= exit.errorThreshold;
-        const turnOutput = this.turnPID.update(steer.headingErrorDeg, 0.0);
-        this.driveAxes(steer.direction * drive, 0.0, turnOutput, exit.maxVolts);
+        this.driveAxes(forwardOutput, 0.0, turnOutput, exit.maxVolts);
         finalErrorIn = distanceIn;
         reason = tracker.update(distanceIn <= exit.errorThreshold, this.clock());
         if (reason !== 'running') break;
@@ -1784,8 +1889,11 @@
     Drivetrain,
     TankDrivetrain,
     steerToward,
+    holdsHeadingAtPoint,
     boomerangStep,
     kFreeSteerRadiusIn,
+    kPointHoldRadiusIn,
+    kTurnFloorReach,
     Robot,
   };
 });

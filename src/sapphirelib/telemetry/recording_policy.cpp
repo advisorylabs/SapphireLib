@@ -3,9 +3,9 @@
 namespace sapphirelib::telemetry {
 
 RecordingPolicy::RecordingPolicy(bool recordAtStart, bool recordUnderCompetition,
-                                 std::uint32_t stopDelayMs)
+                                 std::uint32_t stopDelayMs, std::uint32_t routineTailMs)
     : recordAtStart_(recordAtStart), recordUnderCompetition_(recordUnderCompetition),
-      stopDelayMs_(stopDelayMs) {}
+      stopDelayMs_(stopDelayMs), routineTailMs_(routineTailMs) {}
 
 RecordingChange RecordingPolicy::update(bool competitionConnected, RecordingRequest request,
                                         std::uint32_t nowMs) {
@@ -20,6 +20,17 @@ RecordingChange RecordingPolicy::update(bool competitionConnected, RecordingRequ
         change = start(RecordingReason::manual);
     } else if (request == RecordingRequest::stop && recording_) {
         change = stop();
+    } else if (request == RecordingRequest::startRoutine) {
+        if (!recording_) {
+            change = start(RecordingReason::routine);
+            heldByRoutine_ = true;
+        } else {
+            // another run during the last one's tail: the same file
+            routineStopPending_ = false;
+        }
+    } else if (request == RecordingRequest::stopRoutine && heldByRoutine_) {
+        routineStopPending_ = true;
+        routineStoppedAtMs_ = nowMs;
     }
 
     const bool connecting = competitionConnected && !connected_;
@@ -42,6 +53,9 @@ RecordingChange RecordingPolicy::update(bool competitionConnected, RecordingRequ
         nowMs - disconnectedAtMs_ >= stopDelayMs_) {
         change = stop();
     }
+    if (routineStopPending_ && recording_ && nowMs - routineStoppedAtMs_ >= routineTailMs_) {
+        change = stop();
+    }
     return change;
 }
 
@@ -54,6 +68,8 @@ RecordingChange RecordingPolicy::start(RecordingReason reason) {
     reason_ = reason;
     heldByCompetition_ = false;
     disconnectPending_ = false;
+    heldByRoutine_ = false;
+    routineStopPending_ = false;
     return RecordingChange{.start = true, .reason = reason};
 }
 
@@ -63,6 +79,8 @@ RecordingChange RecordingPolicy::stop() {
     reason_ = RecordingReason::none;
     heldByCompetition_ = false;
     disconnectPending_ = false;
+    heldByRoutine_ = false;
+    routineStopPending_ = false;
     return RecordingChange{.stop = true, .reason = ending};
 }
 
@@ -71,6 +89,7 @@ const char* recordingReasonName(RecordingReason reason) {
         case RecordingReason::startup: return "startup";
         case RecordingReason::manual: return "manual";
         case RecordingReason::competition: return "competition";
+        case RecordingReason::routine: return "routine";
         default: return "none";
     }
 }

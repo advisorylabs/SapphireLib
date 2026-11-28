@@ -59,6 +59,32 @@ SteeringError steerToward(double targetBearingDeg, double currentHeadingDeg,
                           DriveDirection direction);
 
 /**
+ * @brief How close a tank's moveToPoint() stops steering at the point, in inches (see
+ * holdsHeadingAtPoint())
+ */
+inline constexpr double kPointHoldRadiusIn = 6.0;
+
+/**
+ * @brief Whether a tank's moveToPoint() stops steering at the point and drives straight on along
+ * its heading, holding it, for whatever is left that way
+ *
+ * Right by the point its bearing swings round as the robot passes it, even a quarter inch to
+ * the side, and steering after it spun the robot at full turn as it settled (SL000120-123). Holds
+ * from when it's within radiusIn, leading with the end it's steering with, and aimed so that
+ * straight on passes within half the exit threshold of the point (so it can still finish), until
+ * it's back past twice radiusIn
+ *
+ * @param holding whether it held last tick. false on a motion's first tick
+ * @param distanceIn how far the point is, in inches
+ * @param headingErrorDeg steerToward()'s turn toward the point, in degrees
+ * @param thresholdIn the motion's exit threshold, in inches
+ * @param radiusIn how close it starts holding, in inches
+ * @return true to hold the heading
+ */
+bool holdsHeadingAtPoint(bool holding, double distanceIn, double headingErrorDeg,
+                         double thresholdIn, double radiusIn = kPointHoldRadiusIn);
+
+/**
  * @brief What one tick of TankDrivetrain::moveToPose() closes, and how
  *
  * The motion drives direction * driveScale * (the drive PID's output on driveErrorIn), and turns

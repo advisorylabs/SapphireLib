@@ -27,6 +27,7 @@ const char* reasonSuffix(telemetry::RecordingReason reason) {
     switch (reason) {
         case telemetry::RecordingReason::manual: return " (button)";
         case telemetry::RecordingReason::competition: return " (match)";
+        case telemetry::RecordingReason::routine: return " (run)";
         default: return "";
     }
 }

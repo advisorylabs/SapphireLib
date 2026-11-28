@@ -23,11 +23,13 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Host tests: `g++ -std=c++20 -Wall -pthread -Iinclude tests/<m>/<x>_test.cpp src/sapphirelib/<m>/<x>.cpp`
   plus the extras listed per test in `.github/workflows/build.yml` (which runs everything).
 - `node --test tools/sim/test/*.test.js` and `tools/analyzer/test/*.test.js` (the glob matters);
-  `python tools/telemetry/slt_read.py --selftest`; `python tools/telemetry/check_sd_access.py`.
+  `python tools/telemetry/slt_read.py --selftest` (and `motion_digest.py --selftest`);
+  `python tools/telemetry/check_sd_access.py`.
 - CI checks clang-format with Ubuntu's older version; locally format only your lines
   (`clang-format -i --lines=a:b`).
-- Browser pane: serve `tools/` (`.claude/launch.json` "sapphire-sim", port 8765), open
-  `/sim/index.html`; file:// breaks the pages and requestAnimationFrame never fires there.
+- Browser pane: serve `tools/` (`.claude/launch.json` "sapphire-sim", port 8765; "sapphire-sim-alt",
+  8781, when another session holds 8765), open `/sim/index.html`; file:// breaks the pages and
+  requestAnimationFrame never fires there.
 - core.autocrlf=true: never `git stash` to inspect HEAD (it rewrites files CRLF), use
   `git show HEAD:path`. Write Python edit scripts to a file rather than heredocs (escaping).
 
@@ -37,14 +39,46 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   sensors for MCL. Ports are config.hpp's (team list 2026-11-28; vertical wheel and lift signs
   unchecked). Claw piston and claw distance sensor not plugged in yet. Side toggles, their
   opticals, the alliance picker and the AI Vision sensor were removed 2026-11-28 (in git history).
-- Drive/turn PIDs and axis models are the old holonomic placeholders: run Auto-Tune (Fwd, Turn)
-  first. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
+- Axis models and the drive/turn/tracking PIDs are the tank's Auto-Tune (2026-11-28);
+  minTurnVolts 2.5 checked (creeps 65-70 deg/s, no stall or overshoot), minForwardVolts 1.5
+  unchecked. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).
 - TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. The analyzer's
   tunefile.js ROBOT_SCHEMA is tune.cpp's schema() (its test reads tune.cpp).
 - Find Start (findStartPose) is untested on the robot; a wide beam cone is the likely error.
 
-## Tank trajectories (2026-11-27, sim only, untested on the robot)
+## Bench-run tuning (2026-11-28, SL000117-123: Trajectory and Path Example, gains unchanged)
+- At 12V the tank speeds up about half as fast as Auto-Tune's models say (both axes; likely the
+  motors' current limit), so a voltage-budget plan is infeasible: 4in lag, stops at ~1g rocking it
+  5-7 deg. Tank trajectories get forward maxAcceleration 120 (autons.cpp; Paths tab Fwd max accel).
+- Tank moveToPoint (and followPath's final approach) holds its heading within 6in
+  (holdsHeadingAtPoint()); steering at the point spun it at 12V during the settle.
+- turnToHeading's push floor pushes to half its threshold (kTurnFloorReach): it stopped 1.2-1.8
+  deg short of 2 deg.
+- Judge rocking from the gyro (gx here), not pitch/roll: the IMU's fused tilt drifts under steady
+  acceleration, so the digest's "tilt" overstates it.
+- Off the field MCL corrected onto the room's walls: 11in and 28in jumps mid-moveToPoint in
+  SL000121/123, driving the robot well past its point. Skip point motions with corrections
+  (why: see Stop jitter and MCL jumps below).
+
+## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
+- Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in
+  tank_drivetrain.cpp; encoders only without odometry): at the stop the motor encoders rocked
+  +-0.15in at 14Hz through the gears' backlash while the chassis glided, and the drive D chased
+  it at +-8-11V. Its start event says by=odometry|encoders.
+- withPushFloor() eases braking under the floor off instead of leaving it alone: the old step at
+  0 switched the floor (2.5V turns, 1.5V drives) on and off at ~7Hz at every stop. Sim Tuning
+  Test (tank models): turn chatter 10-55% lower, settles 10-100ms sooner.
+- MCL jumps off the field (8 of 13 Path Example/Tuning Test runs since 121, 8-28in): a room wall
+  or object read by one sensor is matched to a field wall or goal elsewhere (the sensor-reset
+  recovery jumps there), a sensor on a real wall "agrees", and the gate passes it. SL000135 had
+  two sensors on one axis agree (room width = a wall-to-goal gap), so per-axis counts won't fix
+  it. Every false jump was >=8in after 63-90in of driving, ~1.3-5x a budget of 2in + 5% of travel
+  since the last accepted correction. Next: that budget on the correction's change, judged on
+  the sim suite (the 7in bump is the risk). The on-field logs (SL021-070) jump too, so they
+  can't size it alone.
+
+## Tank trajectories (2026-11-27, sim; the Trajectory Example ran on the robot 2026-11-28)
 - motion/tank_path.cpp (quintic Hermite, heading = tangent, curvature 0 at stops),
   generateTrajectory(sections, TankAxisModels) (shares the holonomic speed planner: |F|+|T| <=
   budget is the per-side limit; maxLateralAccelInPerS2 off by default), motion/tank_tracking.cpp
@@ -70,6 +104,16 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Sim fix: the localizer ran when timeMs % period == 0 on 10ms ticks, so 33ms meant every 330ms.
 - Judge MCL changes over 10 seeds x {tour, laps, sprints, tankTrajectory} x both drives, plus the
   worn-wheel tour and a 7in bump: seed 7 alone (the tests') hides the tails.
+
+## Bench-run logs and the IMU (2026-11-28, untested on the robot)
+- Off the field, each X+UP auton and PID page Run Test gets its own SL file: robot::recordRun() ->
+  Logger::startRoutineRecording() (rec reason "routine", closes routineTailMs 1s after the run).
+  A match, or a Start log already on, keeps its own file.
+- "imu": ax/ay/az (g), gx/gy/gz (deg/s), pitch/roll (deg), 100Hz, in the sensor's axes (mount
+  unknown). "traj"/"traj.plan" are logged again (the holonomic schema the analyzer reads).
+- User's goal: fix chatter and hard stops/wheelies at the end of motions. Read
+  `python tools/telemetry/motion_digest.py SL*.CSV` (finds gravity/forward axes from the data),
+  not the CSVs.
 
 ## Plan
 1. Done: tank trajectories. No MPC; no Kalman filter on top of MCL.

@@ -69,4 +69,10 @@ double Imu::headingScale() const { return headingScale_.load(); }
 
 pros::imu_accel_s_t Imu::getAccelG() const { return imu_.get_accel(); }
 
+pros::imu_gyro_s_t Imu::getGyroRateDegPerS() const { return imu_.get_gyro_rate(); }
+
+double Imu::getPitchDeg() const { return imu_.get_pitch(); }
+
+double Imu::getRollDeg() const { return imu_.get_roll(); }
+
 } // namespace sapphirelib::sensors

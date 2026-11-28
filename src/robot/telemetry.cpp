@@ -22,6 +22,7 @@
 #include "robot/devices.hpp"
 #include "robot/macros.hpp"
 #include "robot/tune.hpp"
+#include "sapphirelib/motion/holonomic_tracking.hpp"
 
 namespace robot {
 
@@ -45,6 +46,64 @@ Channel* driverLog = nullptr;
 constexpr std::uint32_t kParticleEvery = 5;
 constexpr std::size_t kParticleRows = 4;
 constexpr std::size_t kParticlesPerRow = 6;
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+// A sensor reading as a log value: PROS_ERR_F (infinity) while the sensor
+// can't answer, a gap in the column rather than a spike.
+double reading(double value) { return std::isfinite(value) ? value : kNaN; }
+
+// "traj.plan": at most about this many rows per trajectory (every few
+// samples, about 2in apart on a long path), plus its stops and its last
+// point. Written in one burst, so the channel's ring holds them all.
+constexpr std::size_t kPlanRows = 180;
+
+// followTrajectory()'s record, as the holonomic drive logged it so the
+// analyzer's replay and tracking check read the tank's too: the plan once as
+// it starts ("traj.plan"), and the reference every tick ("traj"), so the plan
+// is drawn under a replay even when a match cut the motion short. A chain (a
+// branch at speed) adds each trajectory's plan as the robot carries on into
+// it, its times and sections running on from the one before. On the tank
+// ref_vs and ff_s are always 0. Called on the motion's task; record() only
+// copies into a ring.
+class TrajectoryLog : public sapphirelib::motion::TrajectoryObserver {
+public:
+    TrajectoryLog(Channel& plan, Channel& ticks) : plan_(plan), ticks_(ticks) {}
+
+    void onTrajectoryStart(const sapphirelib::motion::Trajectory& trajectory) override {
+        recordPlan(trajectory, 0.0, 0);
+    }
+
+    void onTrajectoryContinue(const sapphirelib::motion::Trajectory& trajectory, double startTimeS,
+                              std::size_t firstSection) override {
+        recordPlan(trajectory, startTimeS, firstSection);
+    }
+
+    void onTrackingTick(const sapphirelib::motion::TrackingTick& tick) override {
+        const auto& r = tick.reference;
+        ticks_.record({tick.referenceTimeS, r.xIn, r.yIn, r.headingDeg, r.forwardInPerS,
+                       r.strafeInPerS, r.omegaDegPerS, tick.feedforward.forward,
+                       tick.feedforward.strafe, tick.feedforward.turn, tick.errors.alongTrackIn,
+                       tick.paused ? 1.0 : 0.0, static_cast<double>(tick.section)});
+    }
+
+private:
+    Channel& plan_;
+    Channel& ticks_;
+
+    void recordPlan(const sapphirelib::motion::Trajectory& trajectory, double startTimeS,
+                    std::size_t firstSection) {
+        const auto& samples = trajectory.samples();
+        const std::size_t stride = (samples.size() + kPlanRows - 1) / kPlanRows;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const bool last = i + 1 == samples.size();
+            if (i % stride != 0 && !samples[i].stop && !last) continue;
+            const auto& s = samples[i];
+            plan_.record({startTimeS + s.tS, s.xIn, s.yIn, s.headingDeg, s.speedInPerS,
+                          static_cast<double>(firstSection + s.section), s.stop ? 1.0 : 0.0});
+        }
+    }
+};
 
 } // namespace
 
@@ -199,6 +258,43 @@ void startTelemetry() {
         },
         {.decimals = 3});
 
+    // The IMU at 100Hz, as fast as the brain gets it: acceleration (g,
+    // gravity included, so a flat IMU at rest reads 1 on az), rotation rates
+    // (deg/s), and its pitch and roll (deg). A stop that's too hard is a
+    // spike in the forward axis's g, and a wheelie a tilt and back in
+    // whichever of pitch and roll is about the robot's left-right axis. In
+    // the sensor's own axes, however it's mounted:
+    // tools/telemetry/motion_digest.py works out which one is forward.
+    log.poll(
+        "imu", {"ax", "ay", "az", "gx", "gy", "gz", "pitch", "roll"}, 10,
+        [imu = &chassis.imu()](double* values) {
+            const pros::imu_accel_s_t accel = imu->getAccelG();
+            const pros::imu_gyro_s_t gyro = imu->getGyroRateDegPerS();
+            values[0] = reading(accel.x);
+            values[1] = reading(accel.y);
+            values[2] = reading(accel.z);
+            values[3] = reading(gyro.x);
+            values[4] = reading(gyro.y);
+            values[5] = reading(gyro.z);
+            values[6] = reading(imu->getPitchDeg());
+            values[7] = reading(imu->getRollDeg());
+        },
+        {.decimals = 3});
+
+    // followTrajectory(): the plan once per trajectory, then the reference,
+    // the feedforward volts per axis, how far behind the robot was (lag, in),
+    // whether the plan waited for it, and the section, every tick. ref_t is
+    // the plan's clock, which stops while it waits. What the feedback added
+    // is "chassis" minus the feedforward.
+    Channel& planLog = log.channel("traj.plan", {"t_plan", "x", "y", "hdg", "v", "sec", "stop"},
+                                   {.capacity = 256, .decimals = 3});
+    Channel& trajLog = log.channel("traj",
+                                   {"ref_t", "ref_x", "ref_y", "ref_hdg", "ref_vf", "ref_vs",
+                                    "ref_w", "ff_f", "ff_s", "ff_t", "lag", "paused", "sec"},
+                                   {.decimals = 3});
+    static TrajectoryLog trajectoryLog(planLog, trajLog);
+    chassis.setTrajectoryObserver(&trajectoryLog);
+
     // The battery: sag under load skews any kV fitted from this log, and a
     // deep sag under a burst of current is how a brownout starts. Volts,
     // charge, current drawn (A) and the pack's temperature, 5 times a second,
@@ -261,6 +357,16 @@ void logDriver(const Controller& controller) {
                        controller.axis(Axis::rightX), controller.axis(Axis::rightY),
                        static_cast<double>(controller.buttons().heldMask()),
                        controller.connected() ? 1.0 : 0.0});
+}
+
+void recordRun(const std::function<void()>& routine) {
+    // Off the field only: a match records itself, and PROS deletes the
+    // autonomous task mid-routine at the end of the period, which would leave
+    // a routine's recording running with nothing to stop it.
+    const bool ownFile = !pros::competition::is_connected();
+    if (ownFile) logger().startRoutineRecording();
+    routine();
+    if (ownFile) logger().stopRoutineRecording();
 }
 
 } // namespace robot

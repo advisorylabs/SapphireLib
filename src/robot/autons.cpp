@@ -103,12 +103,21 @@ void pathExample() {
 // never opens short of where it should. Needs about 30in clear ahead.
 //
 // On the tank it faces along the path, and backs up the second section: its
-// point is behind the robot where it stops. Untested on the robot: run
-// Auto-Tune (Fwd, Turn) first, since the plan comes from the axis models.
+// point is behind the robot where it stops. The plan comes from the axis
+// models, so run Auto-Tune (Fwd, Turn) first.
+//
+// Every section's forward acceleration is held to 120in/s^2 (0.31g): planned
+// on the voltage budget alone, it stopped at about 1g, rocked 5 to 7 degrees
+// onto its end wheels, and fell 4in behind its plan speeding up
+// (SL000117-119), since at 12V the tank speeds up about half as fast as its
+// model says. Give the tank's other trajectories the same: the Paths tab's
+// Fwd max accel, which writes it like this.
 const std::vector<TrajectorySection> kTrajectoryExample{
     {.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 12}, {.xIn = 0, .yIn = 24}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true},
-    {.waypoints = {{.xIn = 0, .yIn = 0}}},
+    {.waypoints = {{.xIn = 0, .yIn = 0}},
+     .constraints = {.forward = {.maxAcceleration = 120}}},
 };
 
 void trajectoryExample() {

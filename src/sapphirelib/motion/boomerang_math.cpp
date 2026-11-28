@@ -68,6 +68,15 @@ SteeringError steerToward(double targetBearingDeg, double currentHeadingDeg,
     return steerToward(targetBearingDeg, currentHeadingDeg);
 }
 
+bool holdsHeadingAtPoint(bool holding, double distanceIn, double headingErrorDeg,
+                         double thresholdIn, double radiusIn) {
+    if (holding) return distanceIn <= 2.0 * radiusIn;
+    const double headingErrorRad = headingErrorDeg * kDegToRad;
+    // the point ahead of the leading end, and its offset across the way it's heading
+    return distanceIn <= radiusIn && std::cos(headingErrorRad) > 0.0 &&
+           std::fabs(distanceIn * std::sin(headingErrorRad)) <= 0.5 * thresholdIn;
+}
+
 BoomerangStep boomerangStep(const odom::Pose& pose, double targetXIn, double targetYIn,
                             double targetHeadingDeg, double leadPct, double settleRadiusIn,
                             double turnRadiusIn, const BoomerangStep& previous,

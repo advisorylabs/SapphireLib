@@ -1,6 +1,6 @@
-// Host-side unit test for sapphirelib::motion::steerToward() and boomerangStep(), the steering
-// TankDrivetrain::moveToPose() drives with, no PROS/embedded dependencies, so it builds and runs
-// with a normal desktop compiler.
+// Host-side unit test for sapphirelib::motion::steerToward(), holdsHeadingAtPoint() and
+// boomerangStep(), the steering TankDrivetrain::moveToPoint() and moveToPose() drive with, no
+// PROS/embedded dependencies, so it builds and runs with a normal desktop compiler.
 //
 // The closed-loop case drives a simulated tank (forward and turn axes, each kS/kV/kA with static
 // friction and a command delay, each side clamped to 12V) to random poses with moveToPose()'s loop
@@ -31,6 +31,8 @@ using sapphirelib::motion::boomerangStep;
 using sapphirelib::motion::DriveDirection;
 using sapphirelib::motion::ExitReason;
 using sapphirelib::motion::ExitTracker;
+using sapphirelib::motion::holdsHeadingAtPoint;
+using sapphirelib::motion::kPointHoldRadiusIn;
 using sapphirelib::motion::SteeringError;
 using sapphirelib::motion::steerToward;
 using sapphirelib::odom::Pose;
@@ -65,6 +67,24 @@ void testSteerToward() {
     s = steerToward(-101.0, 350.0);
     expectNear(s.headingErrorDeg, 89.0, 1e-12, "past 90: back up");
     assert(s.direction == -1.0);
+}
+
+// the cases tools/sim/test/auton.test.js checks its port with
+void testHoldsHeadingAtPoint() {
+    static_assert(kPointHoldRadiusIn == 6.0);
+    // within the radius, 2 degrees off at 5in: straight on passes 0.17in from it
+    assert(holdsHeadingAtPoint(false, 5.0, 2.0, 1.0));
+    // too far out yet
+    assert(!holdsHeadingAtPoint(false, 6.5, 0.0, 1.0));
+    // aimed to pass 0.87in off (10 degrees at 5in): more than half the threshold, so it steers on
+    assert(!holdsHeadingAtPoint(false, 5.0, 10.0, 1.0));
+    // a 3in threshold (chaining) takes 1.5in of that
+    assert(holdsHeadingAtPoint(false, 5.0, 10.0, 3.0));
+    // the point behind the end it leads with (a forced direction): never straight on to it
+    assert(!holdsHeadingAtPoint(false, 4.0, 179.0, 1.0));
+    // once holding, until twice the radius
+    assert(holdsHeadingAtPoint(true, 11.9, 60.0, 1.0));
+    assert(!holdsHeadingAtPoint(true, 12.1, 0.0, 1.0));
 }
 
 // the controller before settling, written out as TankDrivetrain::moveToPose() had it
@@ -377,6 +397,7 @@ void testItSettlesOnTheFinalHeading() {
 
 int main() {
     testSteerToward();
+    testHoldsHeadingAtPoint();
     testItPicksADirectionAndKeepsIt();
     testForcedSteerToward();
     testAForcedDirectionSkipsThePick();

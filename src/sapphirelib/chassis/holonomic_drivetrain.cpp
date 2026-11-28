@@ -913,7 +913,8 @@ motion::MotionResult HolonomicDrivetrain::turnToHeading(double headingDeg, ExitC
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
-        reached = pushFloorReached(reached, error, exit.errorThreshold);
+        // on into the threshold, see kTurnFloorReach
+        reached = pushFloorReached(reached, error, kTurnFloorReach * exit.errorThreshold);
 
         // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
         // as the measurement

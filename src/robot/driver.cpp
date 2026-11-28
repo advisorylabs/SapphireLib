@@ -106,6 +106,14 @@ void setPracticeMode(bool on) { practice.store(on); }
 bool practiceMode() { return practice.load(); }
 
 void drive(Controller& controller) {
+    // Every tick, since anything that ran a motion (an auton, X+UP, the auto
+    // cycle, a GUI routine) ended in stop(), which leaves the motors on brake.
+    // A motor brakes whenever it's sent exactly 0V, and a side gets exactly 0V
+    // whenever the sticks rest so its mix cancels (the right side when left Y
+    // and right X read the same), so one side would stop dead and the other
+    // coast.
+    drivetrain().setBrakeMode(sapphirelib::chassis::BrakeMode::coast);
+
     if (practiceCutsPower(controller)) {
         // Zero volts, so the drive coasts, as with the power off.
         drivetrain().arcadeVolts(0.0, 0.0);

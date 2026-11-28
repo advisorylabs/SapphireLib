@@ -108,9 +108,9 @@ constexpr double kPracticeMaxThrottlePct = 80.0;
 // All six drive wheels: omnis on the four corners, traction wheels on the
 // middle pair. The PID page's Wheel calibration (Fwd) measures it; nominal
 // until then.
-constexpr double kDriveWheelDiameterIn = 2.75;
+constexpr double kDriveWheelDiameterIn = 3.263;
 // Motor turns per wheel turn: blue 600rpm cartridges geared down to 450rpm at
-// the wheels, about 65in/s at free speed. driveDistance() turns the motors'
+// the wheels, about 65in/s at free speed. forwardTravelIn() turns the motors'
 // encoder degrees into inches by it.
 constexpr double kDriveGearRatio = 600.0 / 450.0;
 
@@ -121,8 +121,8 @@ constexpr double kDriveGearRatio = 600.0 / 450.0;
 // measures the horizontal one: it only rolls as the robot turns (which its
 // offset, below, accounts for) or gets shoved sideways. Give it the
 // vertical's number if they're the same wheel.
-constexpr double kVerticalWheelDiameterIn = 2.043;
-constexpr double kHorizontalWheelDiameterIn = 2.043;
+constexpr double kVerticalWheelDiameterIn = 1.968;
+constexpr double kHorizontalWheelDiameterIn = 1.969;
 
 // Each tracking wheel's mounting offset from the tracking center, in inches
 // (see OdometryConfig). TODO: these are the test chassis's numbers, so they're
@@ -142,31 +142,31 @@ constexpr double kHorizontalWheelDiameterIn = 2.043;
 // phantom travel into the pose. TODO: check once on the robot: on the Odom
 // page, spin in place a few turns and watch x/y, which should barely move;
 // or run "Calibrate Offsets" and compare its signs with these.
-constexpr double kVerticalWheelOffsetIn = -0.003365817853497911;
-constexpr double kHorizontalWheelOffsetIn = 0.613249175547692;
+constexpr double kVerticalWheelOffsetIn = 1.0218361703660983;
+constexpr double kHorizontalWheelOffsetIn = 3.3940415106894424;
 
 // Where each localization distance sensor's face sits, measured from the
 // tracking center (see DistanceSensorMount): inches forward (negative is
 // behind) and right (negative is left). Measure to the face of the sensor,
 // the spot its reading starts from; an inch off here is an inch of bias in
-// the localizer's estimate along that sensor's direction. TODO: measure them;
-// these are placeholders for sensors centered on each side of a ~14in chassis.
-// Or measure them roughly and let the Odom page's "Calibrate Sensors" find
-// them: it applies what it finds until the program restarts, and the terminal
+// the localizer's estimate along that sensor's direction. These are from
+// "Calibrate Sensors" in a corner (along the beam; sideways kept as measured).
+// To redo them, measure roughly and let the Odom page's "Calibrate Sensors"
+// find them: it applies what it finds until the program restarts, and the terminal
 // logs each sensor's {.forwardIn, .rightIn} to copy here. From a wall or a
 // corner (no full field) it keeps one length from here, so measure it across
 // the robot, face to face: front to back (kFrontSensorForwardIn -
 // kBackSensorForwardIn) plus right to left (kRightSensorRightIn -
 // kLeftSensorRightIn). It finds everything else, the tracking center too.
 // In a box (kSensorCalibrationBox*In below) it finds that length as well.
-constexpr double kFrontSensorForwardIn = 0.59;
+constexpr double kFrontSensorForwardIn = 2.18;
 constexpr double kFrontSensorRightIn = 3.99;
 constexpr double kRightSensorForwardIn = -0.22;
-constexpr double kRightSensorRightIn = 4.82;
-constexpr double kBackSensorForwardIn = -1.86;
+constexpr double kRightSensorRightIn = 3.60;
+constexpr double kBackSensorForwardIn = 1.01;
 constexpr double kBackSensorRightIn = -4.49;
 constexpr double kLeftSensorForwardIn = -0.85;
-constexpr double kLeftSensorRightIn = -4.88;
+constexpr double kLeftSensorRightIn = -5.35;
 
 // Where "Calibrate Sensors" spins: 0 and 0 for a wall or a corner (keeping
 // the one length above), or the inside of a box, wall to wall each way, in

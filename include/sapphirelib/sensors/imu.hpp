@@ -110,6 +110,35 @@ public:
      */
     pros::imu_accel_s_t getAccelG() const;
 
+    /**
+     * @brief Get the gyro's rotation rates
+     *
+     * pros::Imu::get_gyro_rate(): about the sensor's own x, y and z axes, so a flat IMU's z is the
+     * turn rate. Every member is PROS_ERR_F (infinity) while the sensor can't answer. Safe from any
+     * task
+     *
+     * @return pros::imu_gyro_s_t x, y and z, in degrees per second
+     */
+    pros::imu_gyro_s_t getGyroRateDegPerS() const;
+
+    /**
+     * @brief Get the pitch, one of the sensor's two tilts, as its fusion filter has it
+     *
+     * pros::Imu::get_pitch(). Which way the robot tilts it depends on how the IMU is mounted: a
+     * wheelie moves pitch or roll, whichever is about the robot's left-right axis. PROS_ERR_F
+     * (infinity) while the sensor can't answer. Safe from any task
+     *
+     * @return double pitch, -180 to 180 degrees
+     */
+    double getPitchDeg() const;
+
+    /**
+     * @brief Get the roll, the sensor's other tilt. See getPitchDeg()
+     *
+     * @return double roll, -180 to 180 degrees
+     */
+    double getRollDeg() const;
+
 private:
     static_assert(std::atomic<double>::is_always_lock_free,
                   "Imu's cross-task heading tracking relies on lock-free atomic doubles");

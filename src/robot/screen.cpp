@@ -287,18 +287,23 @@ void runSelectedAuton() {
     // still mislabel it, not a concern with the field in charge.)
     const std::string name = autonSelector->selectedName();
     SAPPHIRELIB_LOG_INFO("auton", "running \"%s\"", name.c_str());
-    // Logged from the task running the routine, so a routine the competition
-    // switch cuts short shows a start with no end.
-    sapphirelib::telemetry::event("auton", "start,%s", name.c_str());
-    autonSelector->run();
-    // A routine is done once its background motions are (runAsync()), and
-    // the drive stops then, even if the last motion chained into nothing.
-    sapphirelib::auton::waitForMotion();
-    drivetrain().stop();
-    // A routine that left setAutoClaw() on: the next one starts at full
-    // speed, and the claw stays where the routine left it.
-    macros::setAutoClaw(false);
-    sapphirelib::telemetry::event("auton", "end,%s", name.c_str());
+    // Off the field (X+UP), a log file of just this run; a match records
+    // itself.
+    recordRun([&name] {
+        // Logged from the task running the routine, so a routine the
+        // competition switch cuts short shows a start with no end.
+        sapphirelib::telemetry::event("auton", "start,%s", name.c_str());
+        autonSelector->run();
+        // A routine is done once its background motions are (runAsync()),
+        // and the drive stops then, even if the last motion chained into
+        // nothing.
+        sapphirelib::auton::waitForMotion();
+        drivetrain().stop();
+        // A routine that left setAutoClaw() on: the next one starts at full
+        // speed, and the claw stays where the routine left it.
+        macros::setAutoClaw(false);
+        sapphirelib::telemetry::event("auton", "end,%s", name.c_str());
+    });
     SAPPHIRELIB_LOG_INFO("auton", "finished \"%s\"", name.c_str());
 }
 

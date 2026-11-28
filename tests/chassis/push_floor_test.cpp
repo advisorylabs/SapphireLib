@@ -39,12 +39,28 @@ void testReachedWithinThresholdAndLatchedToTwice() {
     expectTrue(!pushFloorReached(true, 2.5, 1.0), "knocked well off: on again");
 }
 
-void testRaisesTowardTheErrorOnly() {
+void testRaisesTowardTheError() {
     expectNear(withPushFloor(0.4, 3.0, 1.0, false), 1.0, "small push raised");
     expectNear(withPushFloor(-0.4, -3.0, 1.0, false), -1.0, "small push back raised");
     expectNear(withPushFloor(0.0, -3.0, 1.0, false), -1.0, "nothing raised toward the error");
-    expectNear(withPushFloor(-0.4, 3.0, 1.0, false), -0.4, "braking left alone");
     expectNear(withPushFloor(5.0, 3.0, 1.0, false), 5.0, "already over the floor");
+}
+
+void testLightBrakingEasedOffWithoutAStep() {
+    // braking under the floor is eased off by as much as it's under: no step where the PID's
+    // output crosses 0, which pulsed the tank's motors at its stops (SL000124-136)
+    expectNear(withPushFloor(-0.4, 3.0, 1.0, false), 0.2, "light braking eased off");
+    expectNear(withPushFloor(0.4, -3.0, 1.0, false), -0.2, "light braking eased off, backing up");
+    expectNear(withPushFloor(-0.5, 3.0, 1.0, false), 0.0, "braking at half the floor: nothing");
+    expectNear(withPushFloor(-1.0, 3.0, 1.0, false), -1.0, "braking at the floor left alone");
+    expectNear(withPushFloor(-4.0, 3.0, 1.0, false), -4.0, "hard braking left alone");
+    // continuous either side of 0
+    const double below = withPushFloor(-1e-6, 3.0, 2.5, false);
+    const double above = withPushFloor(1e-6, 3.0, 2.5, false);
+    expectTrue(std::fabs(above - below) < 1e-5, "no step across 0");
+    expectTrue(std::fabs(withPushFloor(-2.5 - 1e-6, 3.0, 2.5, false) -
+                         withPushFloor(-2.5 + 1e-6, 3.0, 2.5, false)) < 1e-5,
+               "no step at the floor's edge");
 }
 
 void testOffWhenReachedOrUnset() {
@@ -57,7 +73,8 @@ void testOffWhenReachedOrUnset() {
 
 int main() {
     testReachedWithinThresholdAndLatchedToTwice();
-    testRaisesTowardTheErrorOnly();
+    testRaisesTowardTheError();
+    testLightBrakingEasedOffWithoutAStep();
     testOffWhenReachedOrUnset();
     std::printf("push_floor_test: all passed\n");
     return 0;

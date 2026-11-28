@@ -85,6 +85,13 @@ struct LoggerConfig {
      * milliseconds, so a tether that drops for a moment doesn't split a match across two files
      */
     std::uint32_t competitionStopDelayMs = 5000;
+
+    /**
+     * how long a recording startRoutineRecording() started runs on after stopRoutineRecording(),
+     * in milliseconds, so the robot settling after its last stop (rocking back off a wheelie, say)
+     * is in the file too
+     */
+    std::uint32_t routineTailMs = 1000;
 };
 
 /**
@@ -325,6 +332,34 @@ public:
      * stopped too; the next connection starts another
      */
     void stopRecording();
+
+    /**
+     * @brief Record a routine (an auton run off the field, a test motion) in a file of its own.
+     * Safe from any task
+     *
+     * Starts a recording if none is running, and waits for it (a sample period or two), so
+     * everything the routine logs lands in it. stopRoutineRecording() ends it
+     * LoggerConfig::routineTailMs later. A recording already running (the Home page's button, a
+     * match, recordAtStart) is left alone: the routine lands in it, and stopRoutineRecording()
+     * doesn't end it
+     *
+     * @return true a recording is running now, this one or one that already was
+     * @return false the logger isn't started, or the recording didn't start in time
+     *
+     * @b Example
+     * @code {.cpp}
+     * logger().startRoutineRecording();
+     * myAuton();
+     * logger().stopRoutineRecording();
+     * @endcode
+     */
+    bool startRoutineRecording();
+
+    /**
+     * @brief End the recording startRoutineRecording() started, LoggerConfig::routineTailMs from
+     * now. Safe from any task
+     */
+    void stopRoutineRecording();
 
     /**
      * @brief Whether a recording is running. Safe from any task

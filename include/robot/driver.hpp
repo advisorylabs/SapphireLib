@@ -30,6 +30,8 @@ sapphirelib::input::Controller& controller();
 /// so the two never fight over the motors.
 ///
 /// Split arcade: left stick Y drives forward and back, right stick X turns.
+///   - Let go, the drive coasts: each tick sets the motors back to coast,
+///     whatever brake a motion's stop() left them on.
 ///   - The higher the lift, the slower the drive: no side gets more than
 ///     macros::driveMaxVolts(), 12V with the lift down and 7V at its full
 ///     height, and 5.75V while clawSpeed is on (R1+R2, see macros.hpp). Past

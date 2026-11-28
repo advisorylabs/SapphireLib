@@ -71,7 +71,8 @@ struct DrivetrainConfig {
      * threshold: near the target a PID alone asks for less than it takes to start the robot moving,
      * so it would sit just outside the threshold until it timed out. Set each a little over what
      * starts the robot moving that way from rest (more than the axis model's kS, which is measured
-     * moving). Only while the PID pushes toward the target, never against its braking, and off
+     * moving). Toward the target, with light braking eased off so the output has no step at 0
+     * (braking at this or harder is left alone: see withPushFloor()), and off
      * from when the motion first gets within the threshold until it's back past twice the
      * threshold: a hold that drifts just past it doesn't kick, but one knocked well off it (a
      * bump, or a robot twisted by what it's pressing on) is pushed back. 0 (the default) leaves an
@@ -82,7 +83,10 @@ struct DrivetrainConfig {
     double minForwardVolts = 0.0;
     /** see minForwardVolts: sideways, for moveToPoint() and moveToPose(). Holonomic only */
     double minStrafeVolts = 0.0;
-    /** see minForwardVolts: turning, for turnToHeading() and moveToPose()'s heading */
+    /**
+     * see minForwardVolts: turning, for turnToHeading() and moveToPose()'s heading.
+     * turnToHeading() goes on pushing into its threshold, to kTurnFloorReach of it (push_floor.hpp)
+     */
     double minTurnVolts = 0.0;
 };
 

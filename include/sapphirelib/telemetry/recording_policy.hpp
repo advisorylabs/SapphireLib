@@ -12,12 +12,14 @@ enum class RecordingReason : std::uint8_t {
     startup,     // LoggerConfig::recordAtStart
     manual,      // Logger::startRecording(), e.g. the Home page's button
     competition, // competition control connected (LoggerConfig::recordUnderCompetition)
+    routine,     // Logger::startRoutineRecording(), e.g. an auton run off the field
 };
 
 /**
- * @brief A request from Logger::startRecording() or stopRecording()
+ * @brief A request from Logger::startRecording(), stopRecording(), startRoutineRecording() or
+ * stopRoutineRecording()
  */
-enum class RecordingRequest : std::uint8_t { none, start, stop };
+enum class RecordingRequest : std::uint8_t { none, start, stop, startRoutine, stopRoutine };
 
 /**
  * @brief What RecordingPolicy::update() decided
@@ -41,6 +43,10 @@ struct RecordingChange {
  *   disconnected for stopDelayMs. A recording that was already running when it connected
  *   (started by hand or at startup) is left for whoever started it to stop.
  * - A stop request during a match stops it for the rest of that connection.
+ * - A routine start (an auton run off the field) starts a recording if there isn't one, and a
+ *   routine stop ends that recording routineTailMs later, so the robot settling after its last
+ *   stop is in the file too. A routine start during that tail keeps the same file. A recording
+ *   that was already running is left alone by both: the routine lands in it.
  *
  * The delay keeps a match that loses its tether for a moment in one file.
  *
@@ -55,8 +61,11 @@ public:
      * @param recordUnderCompetition record while competition control is connected
      * @param stopDelayMs how long competition control must stay disconnected before a recording
      * it started ends, in milliseconds
+     * @param routineTailMs how long a routine's recording runs on after its routine stop, in
+     * milliseconds
      */
-    RecordingPolicy(bool recordAtStart, bool recordUnderCompetition, std::uint32_t stopDelayMs);
+    RecordingPolicy(bool recordAtStart, bool recordUnderCompetition, std::uint32_t stopDelayMs,
+                    std::uint32_t routineTailMs = 0);
 
     /**
      * @brief Decide whether to start or stop recording. Call it every tick
@@ -86,6 +95,7 @@ private:
     bool recordAtStart_;
     bool recordUnderCompetition_;
     std::uint32_t stopDelayMs_;
+    std::uint32_t routineTailMs_;
 
     bool started_ = false;
     bool recording_ = false;
@@ -95,6 +105,10 @@ private:
     bool heldByCompetition_ = false;
     bool disconnectPending_ = false;
     std::uint32_t disconnectedAtMs_ = 0;
+    // the running recording is a routine's: its routine stop ends it, routineTailMs_ later
+    bool heldByRoutine_ = false;
+    bool routineStopPending_ = false;
+    std::uint32_t routineStoppedAtMs_ = 0;
 };
 
 /**
