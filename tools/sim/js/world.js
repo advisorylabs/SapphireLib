@@ -4,13 +4,19 @@
  * The physical side of the simulation: where the robot really is, and what
  * its sensors report about it.
  *
- * The chassis is the three axis models Auto-Tune measures (forward, strafe,
- * turn: V = kS·sign(v) + kV·v + kA·a, plus a command delay), driven by the
- * axis volts the robot program commands, each one a PlantSim from the
- * analyzer's model.js. The six motors and the Asterisk center wheels are
- * folded into those models, as they are on the robot when Auto-Tune measures
- * the whole chassis at once; per-motor effects (thermal derating, drift
- * correction) aren't simulated.
+ * The chassis is the axis models Auto-Tune measures (forward, turn, and on a
+ * holonomic drive strafe: V = kS·sign(v) + kV·v + kA·a, plus a command
+ * delay), driven by the axis volts the robot program commands, each one a
+ * PlantSim from the analyzer's model.js. The motors are folded into those
+ * models, as they are on the robot when Auto-Tune measures the whole chassis
+ * at once; per-motor effects (thermal derating, each side's saturation)
+ * aren't simulated.
+ *
+ * settings.drive says which chassis: 'tank' (the robot's since 2026-11-21:
+ * six wheels, traction in the middle) never moves sideways on its own. Its
+ * strafe axis is locked, so only a wall, an element or a bump moves it
+ * sideways, and once pushed it doesn't keep sliding. 'holonomic' (the old
+ * Asterisk drive) drives all three axes.
  *
  * The sensors are where the realism goes, since they're what localization is
  * about:
@@ -56,7 +62,10 @@
       // the chassis's footprint: across, and front to back
       robotWidthIn: 15,
       robotLengthIn: 15,
-      // the chassis, as Auto-Tune would measure it
+      // 'tank' (the robot's) or 'holonomic': see the top of this file. The robot program builds the
+      // matching drivetrain (robot.js's TankDrivetrain or Drivetrain)
+      drive: 'tank',
+      // the chassis, as Auto-Tune would measure it. A tank never uses strafe
       models: {
         forward: { kS: 1.0, kV: 0.2, kA: 0.045 },
         strafe: { kS: 1.3, kV: 0.24, kA: 0.055 },
@@ -165,10 +174,15 @@
       this.map = map;
     }
 
-    /** Axis volts, after the drivetrain's wheel mixing and 12V scaling. */
+    /** Whether this is a tank chassis: no strafe axis (settings.drive). */
+    isTank() {
+      return this.settings.drive !== 'holonomic';
+    }
+
+    /** Axis volts, after the drivetrain's wheel mixing and 12V scaling. A tank has no strafe. */
     command(forwardVolts, strafeVolts, turnVolts) {
       this.plants.forward.command(forwardVolts);
-      this.plants.strafe.command(strafeVolts);
+      this.plants.strafe.command(this.isTank() ? 0.0 : strafeVolts);
       this.plants.turn.command(turnVolts);
     }
 
@@ -233,6 +247,8 @@
         cos = Math.cos(midRad);
       } else {
         for (const plant of [p.forward, p.strafe, p.turn]) plant.advance(kPhysicsStepS);
+        // a tank's traction wheels hold it sideways
+        if (this.isTank()) p.strafe.v = 0.0;
         // integrate at the middle of the step's rotation
         const turnDeg = p.turn.v * kPhysicsStepS;
         const midRad = (h0 + turnDeg / 2) * kDegToRad;
@@ -351,7 +367,9 @@
       vx -= into * nx;
       vy -= into * ny;
       p.forward.v = vx * sin + vy * cos;
-      p.strafe.v = vx * cos - vy * sin;
+      // pushed sideways, a tank's traction wheels don't let it keep sliding: the wall moved it, and
+      // that's all
+      p.strafe.v = this.isTank() ? 0.0 : vx * cos - vy * sin;
     }
 
     moveDefender() {

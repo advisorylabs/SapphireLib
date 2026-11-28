@@ -42,7 +42,7 @@
   // a sensor counts as facing a side within this many degrees of it
   const kFacingToleranceDeg = 45.0;
 
-  /** auton.hpp's Options: { timeoutMs, maxVolts, chain, exitError }, all optional. */
+  /** auton.hpp's Options: { timeoutMs, maxVolts, chain, exitError, reverse }, all optional. */
   function exitFor(options, error, chainError) {
     const exit = {
       errorThreshold: options.exitError > 0 ? options.exitError : (options.chain ? chainError : error),
@@ -87,6 +87,16 @@
 
     // a motion's top volts: its own, held to setSpeedLimit()'s
     const limitedVolts = (volts) => Math.min(volts, speedLimitVolts);
+
+    // auton.cpp's directionFor(): Options::reverse as a tank's direction. A holonomic drive holds
+    // its heading and slides any way, so it has none
+    const directionFor = (options) => (options.reverse ? 'reverse' : 'automatic');
+
+    // auton.cpp's holonomicOnly(): a holonomic-only call on a tank says so and does nothing
+    function holonomicOnly(kind) {
+      if (robot.log) robot.log('auton', `${kind}: needs a holonomic drivetrain`);
+      return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+    }
 
     // exitFor(), with the speed limit
     function limitedExit(options, error, chainError) {
@@ -207,9 +217,12 @@
         return yield* dt.turnToHeading(bearingDeg, limitedExit(options, kExitDeg, kChainExitDeg));
       },
 
+      /** On a tank it faces the point as it drives; options.reverse backs onto it. */
       *moveToPoint(xIn, yIn, options = {}) {
         yield* begin();
-        return yield* dt.moveToPoint(xIn, yIn, limitedExit(options, kExitIn, kChainExitIn));
+        const exit = limitedExit(options, kExitIn, kChainExitIn);
+        if (dt.isTank) return yield* dt.moveToPoint(xIn, yIn, exit, directionFor(options));
+        return yield* dt.moveToPoint(xIn, yIn, exit);
       },
 
       *moveToPose(xIn, yIn, headingDeg, options = {}) {
@@ -222,10 +235,13 @@
           chain: options.chain === true,
         };
         if (options.timeoutMs > 0) exit.timeoutMs = options.timeoutMs;
+        if (dt.isTank) return yield* dt.moveToPose(xIn, yIn, headingDeg, exit, directionFor(options));
         return yield* dt.moveToPose(xIn, yIn, headingDeg, exit);
       },
 
+      /** Holonomic only. */
       *strafe(inches, options = {}) {
+        if (dt.isTank) return holonomicOnly('strafe');
         yield* begin();
         const now = odometry.getPose();
         const headingRad = now.headingDeg * Math.PI / 180.0;
@@ -245,7 +261,9 @@
         });
       },
 
+      /** Holonomic only, until the tank's follower (RAMSETE) lands. */
       *followTrajectory(sections, config = {}) {
+        if (dt.isTank) return holonomicOnly('followTrajectory');
         yield* begin();
         const result = planFor(sections);
         if (!result.ok) return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
@@ -255,6 +273,10 @@
       },
 
       planTrajectory(sections) {
+        if (dt.isTank) {
+          holonomicOnly('planTrajectory');
+          return false;
+        }
         return planFor(sections).ok;
       },
 
@@ -312,6 +334,10 @@
       },
 
       *waitUntilWaypoint(waypoint) {
+        if (dt.isTank) {
+          holonomicOnly('waitUntilWaypoint');
+          return false;
+        }
         return yield* waitWhileRunning(() => {
           if (!plan || waypoint >= plan.waypointIn.length) return false;
           const progress = dt.trajectoryProgress();

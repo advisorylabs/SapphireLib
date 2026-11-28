@@ -1085,6 +1085,8 @@
       ctx.runPath({
         name: `Path: ${d.name}`,
         start: { xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg },
+        // the planner and follower are holonomic only until the tank's (RAMSETE) land
+        world: { drive: 'holonomic' },
         *run(robot) {
           robot.odometry.setPose(this.start);
           // planned and followed with the same models, as the robot plans with its TUNE.CFG's

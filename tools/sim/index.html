@@ -45,7 +45,7 @@
     <h3>Drive</h3>
     <dl>
       <dt><kbd>W</kbd><kbd>S</kbd></dt><dd>forward, back</dd>
-      <dt><kbd>A</kbd><kbd>D</kbd></dt><dd>strafe</dd>
+      <dt><kbd>A</kbd><kbd>D</kbd></dt><dd>strafe (holonomic drive only)</dd>
       <dt><kbd>Q</kbd><kbd>E</kbd> <kbd>←</kbd><kbd>→</kbd></dt><dd>turn</dd>
       <dt><kbd>Shift</kbd></dt><dd>slow (40%)</dd>
       <dt><kbd>Space</kbd></dt><dd>pause, play</dd>
@@ -125,7 +125,7 @@
         <header><h3>Drive it yourself</h3></header>
         <div class="keys">
           <span><kbd>W</kbd><kbd>S</kbd> drive</span>
-          <span><kbd>A</kbd><kbd>D</kbd> strafe</span>
+          <span><kbd>A</kbd><kbd>D</kbd> strafe (holonomic)</span>
           <span><kbd>Q</kbd><kbd>E</kbd> turn</span>
           <span><kbd>Shift</kbd> slow</span>
         </div>
@@ -276,6 +276,12 @@
       </section>
       <section class="panel">
         <header><h3>Chassis model</h3><span class="hint">V = kS·sign(v) + kV·v + kA·a</span></header>
+        <div class="segments" id="drive-seg" role="group" aria-label="Drivetrain">
+          <button type="button" data-value="tank" aria-pressed="true"
+            title="The robot's since 2026-11-21 (src/robot/devices.cpp): never moves sideways on its own">Tank</button>
+          <button type="button" data-value="holonomic" aria-pressed="false"
+            title="The old Asterisk drive: strafes, and runs followTrajectory()">Holonomic</button>
+        </div>
         <div class="model-grid" id="model-grid"></div>
         <div class="row"><button class="btn" id="autotune-btn" type="button"
           title="Designs gains from this model with the robot's pole placement (src/robot/tuning.cpp)">Auto-Tune</button></div>

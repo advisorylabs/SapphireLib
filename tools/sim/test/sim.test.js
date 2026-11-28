@@ -16,6 +16,11 @@ const R = require('../js/robot.js');
 const T = require('../js/trajectory.js');
 const { ROUTINES, TOUR_CHAIN, planBranch } = require('../js/routines.js');
 
+// The world is the robot's tank by default (world.js's settings.drive). followTrajectory() and
+// strafing are holonomic only until the tank's trajectory follower lands, so their tests run on the
+// holonomic drive: on a tank they'd abort, and a robot that never moves passes "stays on the line"
+const HOLONOMIC = (o) => { o.world.drive = 'holonomic'; };
+
 function runRoutine(routine, tweak = () => {}, during = () => {}) {
   const options = SIM.defaultOptions();
   tweak(options);
@@ -36,29 +41,48 @@ function runRoutine(routine, tweak = () => {}, during = () => {}) {
 }
 
 test('every routine finishes within an inch, and MCL is closer on average than odometry alone', () => {
-  // the ones that turn the localizer off themselves (Triple Pin) have their own tests below
-  for (const routine of ROUTINES.filter((r) => r.correctsWithMcl !== false)) {
-    const alone = runRoutine(routine, (o) => { o.correctOdometry = false; });
-    const mcl = runRoutine(routine);
-    assert.ok(alone.finished && mcl.finished, `${routine.id} finished`);
-    assert.ok(mcl.end.corrected < 1.0, `${routine.id}: MCL ends ${mcl.end.corrected.toFixed(2)}in off`);
-    // the average, not the worst or the end: a closed lap's odometry errors can cancel out by the
-    // finish, and the worst moment can come before there's been anything to correct
-    assert.ok(mcl.mean < 0.75 * alone.mean, `${routine.id}: mean ${mcl.mean} vs ${alone.mean}`);
+  // On each chassis. The tank's error swings wider through a routine (0.3 to 1.3in round a lap:
+  // up in each corner's turn, down along each side), since it turns while it drives and a beam
+  // read mid-turn is stale (see the worn wheels test below), so where a routine happens to stop
+  // decides more of its end: 1.25in for it, until the MCL tank work brings it to the inch. The
+  // trajectory routines run on the holonomic drive whichever is picked (their world says so)
+  const bars = { holonomic: 1.0, tank: 1.25 };
+  for (const drive of ['holonomic', 'tank']) {
+    // the ones that turn the localizer off themselves (Triple Pin) have their own tests below
+    for (const routine of ROUTINES.filter((r) => r.correctsWithMcl !== false)) {
+      const alone = runRoutine(routine, (o) => { o.world.drive = drive; o.correctOdometry = false; });
+      const mcl = runRoutine(routine, (o) => { o.world.drive = drive; });
+      const id = `${drive} ${routine.id}`;
+      assert.ok(alone.finished && mcl.finished, `${id} finished`);
+      assert.ok(mcl.end.corrected < bars[drive], `${id}: MCL ends ${mcl.end.corrected.toFixed(2)}in off`);
+      // the average, not the worst or the end: a closed lap's odometry errors can cancel out by
+      // the finish, and the worst moment can come before there's been anything to correct
+      assert.ok(mcl.mean < 0.75 * alone.mean, `${id}: mean ${mcl.mean} vs ${alone.mean}`);
+    }
   }
 });
 
 test('worn tracking wheels: odometry drifts, MCL holds', () => {
-  const worn = (o) => {
-    o.world.wheelDiameterErrorPct = 3;
-    o.world.wheelSlipPct = 2;
-    o.world.imuDriftDegPerMin = 3;
-  };
-  const alone = runRoutine(ROUTINES[0], (o) => { worn(o); o.correctOdometry = false; });
-  const mcl = runRoutine(ROUTINES[0], worn);
-  assert.ok(alone.worst > 3, `odometry alone worst ${alone.worst}`);
-  assert.ok(mcl.worst < 2.5, `MCL worst ${mcl.worst}`);
-  assert.ok(mcl.end.corrected < 1.0, `MCL end ${mcl.end.corrected}`);
+  // The tank's worst moment is higher than the holonomic drive's: it turns while it drives (46% of
+  // its beam readings come at over 30 deg/s, against 9% for the holonomic drive's routines, which
+  // hold their heading), and a reading taken mid-turn is stale by tens of milliseconds the
+  // localizer only compensates along the beam. At the same turn rate both read alike. The MCL tank
+  // work (the tank plan's localization step) is meant to bring it under the holonomic bar.
+  const bars = { holonomic: 2.5, tank: 3.25 };
+  for (const drive of ['holonomic', 'tank']) {
+    const worn = (o) => {
+      o.world.drive = drive;
+      o.world.wheelDiameterErrorPct = 3;
+      o.world.wheelSlipPct = 2;
+      o.world.imuDriftDegPerMin = 3;
+    };
+    const alone = runRoutine(ROUTINES[0], (o) => { worn(o); o.correctOdometry = false; });
+    const mcl = runRoutine(ROUTINES[0], worn);
+    assert.ok(alone.worst > 3, `${drive}: odometry alone worst ${alone.worst}`);
+    assert.ok(mcl.worst < bars[drive], `${drive}: MCL worst ${mcl.worst}`);
+    assert.ok(mcl.mean < 0.5 * alone.mean, `${drive}: MCL mean ${mcl.mean} vs ${alone.mean}`);
+    assert.ok(mcl.end.corrected < 1.0, `${drive}: MCL end ${mcl.end.corrected}`);
+  }
 });
 
 test('a bump odometry never saw is corrected', () => {
@@ -156,6 +180,21 @@ test('tracking wheels follow OdometryConfig\'s sign: spinning in place leaves od
   }
 });
 
+test('a tank world never moves sideways on its own, whatever it\'s told, and a holonomic one does', () => {
+  for (const drive of ['tank', 'holonomic']) {
+    const world = new W.World(Object.assign(W.defaultSettings(), { drive }), { xIn: 0, yIn: 0, headingDeg: 0 });
+    world.command(0, 12, 0); // a full strafe right
+    world.step(1000);
+    const moved = world.truth.xIn;
+    if (drive === 'tank') {
+      assert.ok(Math.abs(moved) < 1e-9 && Math.abs(world.truth.yIn) < 1e-9, `tank moved ${moved}`);
+      assert.ok(Math.abs(world.horizontalWheelIn()) < 0.05, 'nor did its horizontal wheel roll');
+    } else {
+      assert.ok(moved > 10, `holonomic strafed ${moved.toFixed(1)}in`);
+    }
+  }
+});
+
 test('Auto-Tune designs the drive and turn gains from the axis models', () => {
   const designs = R.autoTuneGains(W.defaultSettings().models, 0.03);
   assert.ok(designs.drive.ok && designs.turn.ok);
@@ -204,7 +243,7 @@ test('the Trajectory tour lands within an inch, close to the planned time', () =
     const trajectory = planFor(robot, TOUR_CHAIN);
     planned = trajectory.durationS() * 1000;
     return yield* robot.drivetrain.followTrajectory(trajectory);
-  });
+  }, () => {}, HOLONOMIC);
   assert.equal(run.result.reason, 'settled');
   assert.ok(run.sim.errors().corrected < 1.0, `ended ${run.sim.errors().corrected.toFixed(2)}in off`);
   // the plan's time plus a settle, not the plan's time plus seconds of hunting
@@ -222,7 +261,7 @@ test('a diagonal drives straight on a trajectory, where moveToPoint() bends', ()
       const dx = end.xIn - start.xIn;
       const dy = end.yIn - start.yIn;
       worst = Math.max(worst, Math.abs((t.xIn - start.xIn) * dy - (t.yIn - start.yIn) * dx) / Math.hypot(dx, dy));
-    });
+    }, HOLONOMIC);
     return worst;
   };
   const trajectory = offLine(function* (robot) {
@@ -254,7 +293,7 @@ test('progress reports each section as the plan enters it, and a chain without s
       const v = sim.world.plants;
       slowest = Math.min(slowest, Math.hypot(v.forward.v, v.strafe.v));
     }
-  });
+  }, HOLONOMIC);
   assert.equal(run.result.reason, 'settled');
   for (const section of [1, 2]) {
     const first = run.progress.find((p) => p.section >= section);
@@ -370,7 +409,7 @@ test('blocked by the defender, the plan waits, and the motion still finishes', (
       Object.assign(d, { enabled: blocking, xIn: -40, yIn: 0, sizeIn: 18 });
       sim.refreshMaps();
     }
-  });
+  }, HOLONOMIC);
   const paused = run.progress.filter((p) => p.paused).length;
   assert.ok(paused > 20, `paused ${paused} ticks`);
   assert.equal(run.result.reason, 'settled');
@@ -590,7 +629,7 @@ test('followTrajectory() with until hands off still moving, and approach() carri
     handoff = { reason: followed.reason, speedInPerS: robot.odometry.snapshot().rawVelocity.yInPerS,
       volts: robot.drivetrain.applied.forward, yIn: robot.odometry.getPose().yIn };
     return yield* a.approach(0, 0, { cruiseInPerS: 18, endShortIn: 6 });
-  });
+  }, () => {}, HOLONOMIC);
   assert.equal(handoff.reason, 'settled');
   near(handoff.yIn, -30, 1.0, 'handed off where until said');
   assert.ok(handoff.speedInPerS > 15, `${handoff.speedInPerS.toFixed(1)} in/s at the handoff`);

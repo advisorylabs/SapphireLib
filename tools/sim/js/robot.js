@@ -8,6 +8,8 @@
  *   odom::Odometry                 src/sapphirelib/odom/odometry.cpp
  *   MonteCarloLocalizer            src/sapphirelib/localization/monte_carlo_localizer.cpp
  *   the holonomic motions          src/sapphirelib/chassis/holonomic_drivetrain.cpp
+ *   the tank motions               src/sapphirelib/chassis/tank_drivetrain.cpp, and
+ *                                  motion/boomerang_math.cpp for its moveToPose()
  *   ExitTracker, pure pursuit      src/sapphirelib/motion/
  *   TrajectoryFollower,
  *   followTrajectory()             src/sapphirelib/motion/holonomic_tracking.cpp and the
@@ -50,8 +52,14 @@
   const kHeadingCorrectionKP = 0.4;
   // devices.cpp's DrivetrainConfig::minForwardVolts, minStrafeVolts and minTurnVolts: the least a
   // point motion pushes with on each axis until it first gets within its exit threshold (see
-  // atLeast()). Drivetrain.floors; all 0 leaves the motions bare PIDs
+  // atLeast()). Drivetrain.floors; all 0 leaves the motions bare PIDs. A tank never strafes
   const kPushFloorVolts = { forward: 1.0, strafe: 4.0, turn: 2.5 };
+  // tank_drivetrain.cpp's kFreeSteerRadiusIn: how close moveToPoint()'s forced direction gives way
+  // to the shorter one
+  const kFreeSteerRadiusIn = 3.0;
+  // boomerang_math.cpp's kTieDeg: backing in has to point the robot more than this much nearer
+  // its carrot to be picked
+  const kBoomerangTieDeg = 1.0;
 
   // holonomic_drivetrain.cpp's floorOff(): whether a motion's push floor is off, from when the
   // error first gets within the threshold until it's back past twice the threshold
@@ -1167,6 +1175,279 @@
     }
   }
 
+  // --- motion/boomerang_math.cpp ---------------------------------------------------------------
+
+  // where the carrot is for a robot finishing forward (+1) or backing in (-1)
+  function carrotFor(direction, targetXIn, targetYIn, targetHeadingDeg, offsetIn) {
+    const r = targetHeadingDeg * kDegToRad;
+    return { xIn: targetXIn - direction * offsetIn * Math.sin(r), yIn: targetYIn - direction * offsetIn * Math.cos(r) };
+  }
+
+  // the turn that points the robot's front (forward) or back (backing in) at a point
+  function turnToward(direction, pose, xIn, yIn) {
+    const bearingDeg = Math.atan2(xIn - pose.xIn, yIn - pose.yIn) / kDegToRad;
+    return L.wrapDegrees180(bearingDeg + (direction > 0 ? 0 : 180) - pose.headingDeg);
+  }
+
+  /**
+   * steerToward(targetBearingDeg, currentHeadingDeg, direction): { headingErrorDeg, direction }.
+   * 'automatic' (the default) backs up instead of turning more than 90 degrees; 'forward' and
+   * 'reverse' turn that end toward the bearing however far round it is.
+   */
+  function steerToward(targetBearingDeg, currentHeadingDeg, direction = 'automatic') {
+    if (direction === 'forward') {
+      return { headingErrorDeg: L.wrapDegrees180(targetBearingDeg - currentHeadingDeg), direction: 1 };
+    }
+    if (direction === 'reverse') {
+      return { headingErrorDeg: L.wrapDegrees180(targetBearingDeg + 180 - currentHeadingDeg), direction: -1 };
+    }
+    let headingErrorDeg = L.wrapDegrees180(targetBearingDeg - currentHeadingDeg);
+    let sign = 1;
+    if (Math.abs(headingErrorDeg) > 90) {
+      headingErrorDeg = L.wrapDegrees180(headingErrorDeg - 180);
+      sign = -1;
+    }
+    return { headingErrorDeg, direction: sign };
+  }
+
+  /** boomerangStep(): one tick of a tank's moveToPose(). `previous` is null on the first. */
+  function boomerangStep(pose, targetXIn, targetYIn, targetHeadingDeg, leadPct, settleRadiusIn, turnRadiusIn,
+    previous, direction = 'automatic') {
+    const step = { distanceIn: 0, driveErrorIn: 0, direction: 1, driveScale: 1, turnErrorDeg: 0, settling: false,
+      turning: false, started: true };
+    const dxIn = targetXIn - pose.xIn;
+    const dyIn = targetYIn - pose.yIn;
+    step.distanceIn = Math.hypot(dxIn, dyIn);
+    const offsetIn = step.distanceIn * leadPct;
+    // forward or backing in, chosen once (forward on a tie, within a degree), unless forced
+    if (previous && previous.started) {
+      step.direction = previous.direction;
+    } else if (direction === 'forward') {
+      step.direction = 1;
+    } else if (direction === 'reverse') {
+      step.direction = -1;
+    } else {
+      const ahead = carrotFor(1, targetXIn, targetYIn, targetHeadingDeg, offsetIn);
+      const forwardTurn = Math.abs(turnToward(1, pose, ahead.xIn, ahead.yIn));
+      const behind = carrotFor(-1, targetXIn, targetYIn, targetHeadingDeg, offsetIn);
+      const backwardTurn = Math.abs(turnToward(-1, pose, behind.xIn, behind.yIn));
+      step.direction = backwardTurn < forwardTurn - kBoomerangTieDeg ? -1 : 1;
+    }
+    const wasSettling = !!(previous && previous.settling);
+    step.settling = settleRadiusIn > 0 && (wasSettling ? step.distanceIn <= 2 * settleRadiusIn
+      : step.distanceIn <= settleRadiusIn);
+    if (step.settling) {
+      const h = pose.headingDeg * kDegToRad;
+      step.driveErrorIn = step.direction * (dxIn * Math.sin(h) + dyIn * Math.cos(h));
+      const wasTurning = !!(previous && previous.turning);
+      step.turning = wasTurning ? step.distanceIn <= 2 * turnRadiusIn : step.distanceIn <= turnRadiusIn;
+      if (step.turning) {
+        step.turnErrorDeg = L.wrapDegrees180(targetHeadingDeg - pose.headingDeg);
+      } else {
+        step.turnErrorDeg = turnToward(step.direction, pose, targetXIn, targetYIn);
+        step.driveScale = Math.max(0, Math.cos(step.turnErrorDeg * kDegToRad));
+      }
+      return step;
+    }
+    const carrot = carrotFor(step.direction, targetXIn, targetYIn, targetHeadingDeg, offsetIn);
+    step.turnErrorDeg = turnToward(step.direction, pose, carrot.xIn, carrot.yIn);
+    step.driveErrorIn = step.distanceIn;
+    step.driveScale = Math.max(0, Math.cos(step.turnErrorDeg * kDegToRad));
+    return step;
+  }
+
+  // --- chassis::TankDrivetrain ---------------------------------------------------------------
+
+  /**
+   * The tank drive (tank_drivetrain.cpp), what devices.cpp builds since 2026-11-21. Its axis mix,
+   * left = forward + turn and right = forward - turn scaled together under the cap, is the
+   * holonomic one's with no strafe, so driveDistance(), turnToHeading() and approach() are the same
+   * code; the point motions steer the robot to face where it goes, and followPath() and
+   * moveToPose() are the tank's pure pursuit and boomerang. followTrajectory() is holonomic only,
+   * until the tank's follower (RAMSETE) lands.
+   */
+  class TankDrivetrain extends Drivetrain {
+    constructor(world, imu, odometry, gains, clock) {
+      super(world, imu, odometry, gains, clock);
+      this.isTank = true;
+      // what the robot program prints when a holonomic-only motion is asked of it
+      this.log = null;
+    }
+
+    /** arcadeVolts(): forward and turn volts, before side mixing. */
+    arcadeVolts(forwardVolts, turnVolts, maxVolts = kFullScaleVolts) {
+      this.driveAxes(forwardVolts, 0.0, turnVolts, maxVolts);
+    }
+
+    /** Driver control in DriverInputMode::voltage: arcade(throttle, turn), -1 to 1 each. */
+    arcade(throttle, turn) {
+      this.arcadeVolts(throttle * kFullScaleVolts, turn * kFullScaleVolts);
+    }
+
+    /** A tank has no strafe: holonomic() is arcade() with the strafe dropped. */
+    holonomic(throttle, strafe, turn) {
+      this.arcade(throttle, turn);
+    }
+
+    /**
+     * driveDistance(inches, exit): straight by the drive encoders, the heading held with
+     * headingCorrectionKP as a turn (left = output + correction). Before 2026-11-22 the C++ had the
+     * correction's sign backward, turning further into a drift.
+     */
+    *driveDistance(inches, exit = {}) {
+      return yield* super.driveDistance(inches, exit);
+    }
+
+    /**
+     * moveToPoint(x, y, exit, direction): tank_drivetrain.cpp's approachPoint(). Turns toward the
+     * point while driving; 'automatic' (the default) backs up for a point more than 90 degrees
+     * behind, 'forward' and 'reverse' turn that end toward it and give way to the shorter one within
+     * kFreeSteerRadiusIn. The forward push floor only as far as the robot faces the point.
+     */
+    *moveToPoint(xIn, yIn, exit = {}, direction = 'automatic') {
+      return yield* this.approachPoint(xIn, yIn, exitConditions(exit, 1.0), direction);
+    }
+
+    *approachPoint(xIn, yIn, exit, direction) {
+      this.drivePID.reset();
+      this.turnPID.reset();
+      this.target = { kind: 'point', xIn, yIn };
+      const tracker = new ExitTracker(settleMs(exit), exit.timeoutMs, this.clock());
+      let reason = 'running';
+      let finalErrorIn = 0;
+      let freeSteering = false;
+      let reached = false;
+      for (;;) {
+        const pose = this.odometry.getPose();
+        const dxIn = xIn - pose.xIn;
+        const dyIn = yIn - pose.yIn;
+        const distanceIn = Math.hypot(dxIn, dyIn);
+        const bearingDeg = Math.atan2(dxIn, dyIn) / kDegToRad;
+        if (direction !== 'automatic') {
+          const nowFree = freeSteering ? distanceIn <= 2 * kFreeSteerRadiusIn : distanceIn <= kFreeSteerRadiusIn;
+          if (nowFree !== freeSteering) this.turnPID.reset();
+          freeSteering = nowFree;
+        }
+        const forced = direction !== 'automatic' && !freeSteering;
+        const steer = steerToward(bearingDeg, pose.headingDeg, forced ? direction : 'automatic');
+        // a point well off to the side turns before it drives, rather than arcing round it: none
+        // of the drive at 90 degrees off. Automatic direction too: with the drive left at full,
+        // a point 90 degrees to the side was circled, the robot arriving 65 degrees past it
+        const alignment = Math.max(0, Math.cos(steer.headingErrorDeg * kDegToRad));
+        reached = floorOff(reached, distanceIn, exit.errorThreshold);
+        const drive = atLeast(alignment * this.drivePID.update(distanceIn, 0.0), distanceIn,
+          alignment * this.floors.forward, reached);
+        const turnOutput = this.turnPID.update(steer.headingErrorDeg, 0.0);
+        this.driveAxes(steer.direction * drive, 0.0, turnOutput, exit.maxVolts);
+        finalErrorIn = distanceIn;
+        reason = tracker.update(distanceIn <= exit.errorThreshold, this.clock());
+        if (reason !== 'running') break;
+        yield;
+      }
+      if (!chainsOn(exit, reason)) this.stop();
+      this.target = null;
+      return { reason, finalError: finalErrorIn, elapsedMs: tracker.elapsedMs };
+    }
+
+    /**
+     * moveToPose(x, y, heading, exit, direction): the boomerang, curving in toward a carrot behind
+     * the target, then settling onto the point and turning in place to the heading.
+     */
+    *moveToPose(xIn, yIn, headingDeg, exit = {}, direction = 'automatic') {
+      exit = Object.assign({ positionErrorThresholdIn: 1.0, headingErrorThresholdDeg: 2.0, settleTimeMs: 200,
+        timeoutMs: 4000, boomerangLeadPct: 0.6, settleRadiusIn: 3.0, maxVolts: 12.0, chain: false }, exit);
+      this.drivePID.reset();
+      this.turnPID.reset();
+      this.target = { kind: 'pose', xIn, yIn, headingDeg };
+      const turnRadiusIn = 0.5 * exit.positionErrorThresholdIn;
+      let step = null;
+      const tracker = new ExitTracker(settleMs(exit), exit.timeoutMs, this.clock());
+      let reason = 'running';
+      let finalErrorIn = 0;
+      let positionReached = false;
+      let headingReached = false;
+      for (;;) {
+        const pose = this.odometry.getPose();
+        const next = boomerangStep(pose, xIn, yIn, headingDeg, exit.boomerangLeadPct, exit.settleRadiusIn,
+          turnRadiusIn, step, direction);
+        if (step && (next.settling !== step.settling || next.turning !== step.turning)) this.turnPID.reset();
+        step = next;
+        positionReached = floorOff(positionReached, step.distanceIn, exit.positionErrorThresholdIn);
+        const drive = atLeast(step.driveScale * this.drivePID.update(step.driveErrorIn, 0.0), step.driveErrorIn,
+          step.turning ? 0.0 : step.driveScale * this.floors.forward, positionReached);
+        let turnOutput = this.turnPID.update(step.turnErrorDeg, 0.0);
+        if (step.turning) {
+          headingReached = floorOff(headingReached, step.turnErrorDeg, exit.headingErrorThresholdDeg);
+          turnOutput = atLeast(turnOutput, step.turnErrorDeg, this.floors.turn, headingReached);
+        }
+        this.driveAxes(step.direction * drive, 0.0, turnOutput, exit.maxVolts);
+        const within = step.distanceIn <= exit.positionErrorThresholdIn &&
+          Math.abs(L.wrapDegrees180(headingDeg - pose.headingDeg)) <= exit.headingErrorThresholdDeg;
+        finalErrorIn = step.distanceIn;
+        reason = tracker.update(within, this.clock());
+        if (reason !== 'running') break;
+        yield;
+      }
+      if (!chainsOn(exit, reason)) this.stop();
+      this.target = null;
+      return { reason, finalError: finalErrorIn, elapsedMs: tracker.elapsedMs };
+    }
+
+    /**
+     * followPath(points, config): the tank's pure pursuit, steering toward a point lookaheadIn ahead
+     * at cruiseVoltage, then moveToPoint() for the last point.
+     */
+    *followPath(points, config) {
+      config = Object.assign({ cruiseVoltage: 8.0, finalApproachIn: 6.0, timeoutMs: 10000 }, config);
+      config.finalExit = exitConditions(config.finalExit || {}, 1.0);
+      if (points.length === 0) return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+      let segmentIndex = 0;
+      const finalPoint = points[points.length - 1];
+      this.turnPID.reset();
+      const startMs = this.clock();
+      for (;;) {
+        const pose = this.odometry.getPose();
+        const distToFinalIn = Math.hypot(finalPoint.xIn - pose.xIn, finalPoint.yIn - pose.yIn);
+        if (reachedFinalApproach(distToFinalIn, config.finalApproachIn, segmentIndex, points.length)) break;
+        const pursuitMs = this.clock() - startMs;
+        if (config.timeoutMs > 0 && pursuitMs >= config.timeoutMs) {
+          this.stop();
+          this.target = null;
+          return { reason: 'timeout', finalError: distToFinalIn, elapsedMs: pursuitMs };
+        }
+        const lookahead = findLookaheadPoint(pose.xIn, pose.yIn, points, config.lookaheadIn, segmentIndex);
+        segmentIndex = lookahead.segmentIndex;
+        this.target = { kind: 'path', points, lookahead: lookahead.point };
+        const bearingDeg = Math.atan2(lookahead.point.xIn - pose.xIn, lookahead.point.yIn - pose.yIn) / kDegToRad;
+        const turnOutput = this.turnPID.update(L.wrapDegrees180(bearingDeg - pose.headingDeg), 0.0);
+        // tank_drivetrain.cpp's setSideVoltages(cruise + turn, cruise - turn), each motor's own
+        // clamp at 12V
+        this.setSides(config.cruiseVoltage + turnOutput, config.cruiseVoltage - turnOutput);
+        yield;
+      }
+      const result = yield* this.approachPoint(finalPoint.xIn, finalPoint.yIn, config.finalExit, 'automatic');
+      result.elapsedMs = this.clock() - startMs;
+      return result;
+    }
+
+    /** Each side's volts as setSideVoltages() takes them, each clamped to 12V by its motors. */
+    setSides(leftVolts, rightVolts) {
+      const clamp = (v) => Math.min(Math.max(v, -kFullScaleVolts), kFullScaleVolts);
+      const left = clamp(leftVolts);
+      const right = clamp(rightVolts);
+      const forward = (left + right) / 2;
+      const turn = (left - right) / 2;
+      this.applied = { forward, strafe: 0, turn };
+      this.world.command(forward, 0.0, turn);
+    }
+
+    /** Holonomic only, as auton.cpp's holonomicOnly(): says so and does nothing. */
+    *followTrajectory() {
+      if (this.log) this.log('auton', 'followTrajectory: needs a holonomic drivetrain');
+      return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
+    }
+  }
+
   function exitConditions(exit, defaultThreshold) {
     return Object.assign({ errorThreshold: defaultThreshold, settleTimeMs: 200, timeoutMs: 3000, maxVolts: 12.0,
       chain: false }, exit);
@@ -1205,7 +1486,10 @@
       const sensors = world.settings.sensors.map((_, i) => () => world.distanceSensor(i));
       this.localizer = new MonteCarloLocalizer(this.odometry, sensors, mounts || world.settings.sensors, mapFor(),
         localizer, clock);
-      this.drivetrain = new Drivetrain(world, this.imu, this.odometry, gains, clock);
+      // devices.cpp's: a tank since 2026-11-21, the Asterisk holonomic before
+      this.drivetrain = world.isTank() ? new TankDrivetrain(world, this.imu, this.odometry, gains, clock)
+        : new Drivetrain(world, this.imu, this.odometry, gains, clock);
+      if (this.drivetrain.isTank) this.drivetrain.log = (source, text) => this.log(source, text);
       this.localizerPeriodMs = 50;
       // the robot's other tasks, each called with the time every tick after odometry and the
       // localizer: the lift's and autoClaw's (macros.js) once a routine makes them
@@ -1250,6 +1534,10 @@
     approachConfig,
     TargetApproach,
     Drivetrain,
+    TankDrivetrain,
+    steerToward,
+    boomerangStep,
+    kFreeSteerRadiusIn,
     Robot,
   };
 });

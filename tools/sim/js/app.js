@@ -169,6 +169,12 @@
       sim.applyGains();
       updateGainsReadout();
     });
+    // the chassis (world.js's settings.drive): a fresh run of the routine on it, since the robot
+    // program builds its drivetrain at the start (robot.js)
+    segmented($('drive-seg'), (value) => {
+      options.world.drive = value;
+      runRoutine(selectedRoutine);
+    });
   }
 
   function segmented(container, onChange) {
@@ -189,6 +195,8 @@
     $('routine-select').value = routine.id;
     $('routine-desc').textContent = routine.description;
     sim.runRoutine(routine);
+    // a routine may run on the other chassis (the trajectory routines, holonomic only for now)
+    setSegment($('drive-seg'), sim.world.isTank() ? 'tank' : 'holonomic');
     $('routine-result').hidden = true;
     if (!playing) setPlaying(true);
   }
@@ -412,7 +420,7 @@
     grid.append(el('span'), el('span', { class: 'h', text: 'kS (V)' }),
       el('span', { class: 'h', text: 'kV (V·s/u)', title: 'volts per unit/s: inches, or degrees for Turn' }),
       el('span', { class: 'h', text: 'kA (V·s²/u)', title: 'volts per unit/s²: inches, or degrees for Turn' }));
-    for (const [axis, label] of [['forward', 'Forward'], ['strafe', 'Strafe'], ['turn', 'Turn']]) {
+    for (const [axis, label] of [['forward', 'Forward'], ['strafe', 'Strafe (holonomic)'], ['turn', 'Turn']]) {
       grid.append(el('span', { text: label }));
       for (const term of ['kS', 'kV', 'kA']) {
         const input = el('input', { type: 'number', step: 'any', value: options.world.models[axis][term] });
@@ -630,6 +638,7 @@
       tuneModels: () => SIM.tuneview.profileModels(),
       runPath: (routine) => {
         sim.runRoutine(routine);
+        setSegment($('drive-seg'), sim.world.isTank() ? 'tank' : 'holonomic');
         $('routine-result').hidden = true;
         if (!playing) setPlaying(true);
       },

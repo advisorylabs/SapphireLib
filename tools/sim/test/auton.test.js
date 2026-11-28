@@ -28,6 +28,9 @@ function run(start, routine, { during = () => {}, tweak = () => {}, settings = {
 
 const START = { xIn: 0, yIn: -40, headingDeg: 0 };
 
+// The world is the robot's tank by default; strafe() and the trajectory calls are holonomic only
+const HOLONOMIC = (o) => { o.world.drive = 'holonomic'; };
+
 test('runAsync(): the routine carries on while the motion drives, and waitUntilTraveled() catches it on the way', () => {
   let caughtAtIn = null;
   let stillDriving = null;
@@ -147,7 +150,7 @@ test('drive() and strafe() go straight, robot-relative', () => {
     a.setPose(0, -40, 90);
     yield* a.drive(24);   // facing +x
     yield* a.strafe(-12); // to its left: +y
-  });
+  }, { tweak: HOLONOMIC });
   assert.ok(Math.abs(sim.world.truth.xIn - 24) < 1, `x ${sim.world.truth.xIn.toFixed(2)}`);
   assert.ok(Math.abs(sim.world.truth.yIn + 28) < 1, `y ${sim.world.truth.yIn.toFixed(2)}`);
 });
@@ -193,6 +196,79 @@ test('waitUntilWaypoint() catches a background trajectory at its point, without 
     // a point the path doesn't have
     a.runAsync(function* () { yield* a.followTrajectory(TOUR_CHAIN); });
     assert.equal(yield* a.waitUntilWaypoint(99), false);
-  });
+  }, { tweak: HOLONOMIC });
   assert.ok(Math.hypot(at.xIn - 30, at.yIn - 24) < 3, `at (${at.xIn.toFixed(1)}, ${at.yIn.toFixed(1)})`);
+});
+
+// --- the tank (tank_drivetrain.cpp), the robot's drive since 2026-11-21 ---
+
+// how far a heading is from another, either way round, in degrees
+const headingOff = (headingDeg, wantDeg) => Math.abs(((headingDeg - wantDeg) % 360 + 540) % 360 - 180);
+
+test('on a tank, moveToPoint() turns onto a point beside it instead of circling it, and reverse backs onto one', () => {
+  let beside = null;
+  let backed = null;
+  run(START, function* (a, s) {
+    a.setPose(0, -40, 0);
+    // 24in straight out to the right: driven at full while turning, it circled the point and
+    // arrived facing 155 degrees
+    yield* a.moveToPoint(24, -40);
+    beside = Object.assign({}, s.world.truth);
+    // 12in straight behind it, as it now faces: backed onto, not turned round to
+    yield* a.moveToPoint(24, -52, { reverse: true });
+    backed = Object.assign({}, s.world.truth);
+  });
+  assert.ok(Math.hypot(beside.xIn - 24, beside.yIn + 40) < 1, `at (${beside.xIn.toFixed(2)}, ${beside.yIn.toFixed(2)})`);
+  // no promise about the end heading, but near the way it drove: the bearing to a point swings
+  // in the last inch, so not exactly
+  assert.ok(headingOff(beside.headingDeg, 90) < 25, `facing ${beside.headingDeg.toFixed(1)}`);
+  assert.ok(Math.hypot(backed.xIn - 24, backed.yIn + 52) < 1, `at (${backed.xIn.toFixed(2)}, ${backed.yIn.toFixed(2)})`);
+  // its back toward -y: its front still up the field
+  assert.ok(headingOff(backed.headingDeg, 0) < 25, `facing ${backed.headingDeg.toFixed(1)}`);
+});
+
+test('on a tank, moveToPose() curves into the pose', () => {
+  const sim = run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    yield* a.moveToPose(24, -10, 90);
+  });
+  const t = sim.world.truth;
+  assert.ok(Math.hypot(t.xIn - 24, t.yIn + 10) < 1, `at (${t.xIn.toFixed(2)}, ${t.yIn.toFixed(2)})`);
+  assert.ok(headingOff(t.headingDeg, 90) < 3, `facing ${t.headingDeg.toFixed(1)}`);
+});
+
+test('on a tank, drive() turns back onto its heading after a knock', () => {
+  // knocked spinning right 0.3s in: the heading correction must turn it back left, not on round
+  // (tank_drivetrain.cpp had that sign backward until 2026-11-22)
+  let knocked = 0;
+  const sim = run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    yield* a.drive(48);
+  }, {
+    during: (s) => {
+      if (s.world.timeMs === 300) s.world.plants.turn.v = 120;
+      knocked = Math.max(knocked, headingOff(s.world.truth.headingDeg, 0));
+    },
+  });
+  assert.ok(knocked > 5, `knocked ${knocked.toFixed(1)} degrees`);
+  assert.ok(headingOff(sim.world.truth.headingDeg, 0) < 1.5, `ended facing ${sim.world.truth.headingDeg.toFixed(2)}`);
+});
+
+test('on a tank, strafe() and the trajectory calls say so and leave the robot where it is', () => {
+  const results = {};
+  const sim = run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    results.strafe = yield* a.strafe(12);
+    const leg = [{ waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -20 }] }];
+    results.planned = a.planTrajectory(leg);
+    results.followed = yield* a.followTrajectory(leg);
+  });
+  assert.equal(results.strafe.reason, 'aborted');
+  assert.equal(results.planned, false);
+  assert.equal(results.followed.reason, 'aborted');
+  assert.ok(Math.hypot(sim.world.truth.xIn, sim.world.truth.yIn + 40) < 0.01, 'never moved');
+  const said = sim.robot.events.map((e) => e.text);
+  for (const kind of ['strafe', 'planTrajectory', 'followTrajectory']) {
+    assert.ok(said.includes(`${kind}: needs a holonomic drivetrain`), `${kind}: ${JSON.stringify(said)}`);
+  }
 });

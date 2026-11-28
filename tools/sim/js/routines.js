@@ -371,7 +371,13 @@
         yield* a.followPath([
           [-28, -28], [-58, -10], [-58, 30], [-20, 60], [20, 60], [58, 30], [58, -20], [20, -58],
         ], { lookaheadIn: 12, maxVolts: 8 });
-        yield* a.moveToPose(-48, -60, 0);
+        // home: above the start, face up the field, and back straight down onto it. Not a
+        // moveToPose(-48, -60, 0) from the lap's end: a tank's boomerang aims at a carrot 0.6 of
+        // the way back along the final heading, 41in behind the start here, which is past the near
+        // wall, so the robot drove into the wall and pushed there until it timed out
+        yield* a.moveToPoint(-48, -48);
+        yield* a.turnTo(0);
+        yield* a.moveToPoint(-48, -60, { reverse: true });
       },
     },
     {
@@ -408,8 +414,11 @@
       id: 'trajectory',
       name: 'Trajectory tour',
       description: 'followTrajectory() through a three-section chain in the background: fast, slower to a stop, ' +
-        'then back home at a sharp angle. The routine waits for the stop (waitUntilWaypoint()) as a mechanism would.',
+        'then back home at a sharp angle. The routine waits for the stop (waitUntilWaypoint()) as a mechanism would. ' +
+        'On the holonomic drive: the tank has no trajectory follower yet.',
       start: { xIn: -48, yIn: -60, headingDeg: 0 },
+      // followTrajectory() is holonomic only until the tank's follower (RAMSETE) lands
+      world: { drive: 'holonomic' },
       *run(robot) {
         const a = A.create(robot);
         a.setPose(-48, -60, 0);
@@ -425,8 +434,10 @@
       id: 'branch',
       name: 'Branch at speed',
       description: 'A trajectory that branches on the front distance sensor without stopping: clear ahead, ' +
-        'straight on; turn on the Defender and it swerves right. Then home from wherever it stopped.',
+        'straight on; turn on the Defender and it swerves right. Then home from wherever it stopped. On the ' +
+        'holonomic drive: the tank has no trajectory follower yet.',
       start: { xIn: -48, yIn: -60, headingDeg: 0 },
+      world: { drive: 'holonomic' },
       *run(robot) {
         const a = A.create(robot);
         const dt = robot.drivetrain;

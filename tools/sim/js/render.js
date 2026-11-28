@@ -878,7 +878,9 @@
       ctx.fillStyle = c.muted;
       ctx.strokeStyle = c['robot-fill'];
       ctx.lineWidth = 1;
-      // four mecanum corners, rollers alternating so the chassis can strafe
+      const tank = settings.drive !== 'holonomic';
+      // the corners: a tank's omnis, rollers straight across so they slide sideways while the
+      // middle pair holds; the holonomic drive's mecanums, rollers alternating so it can strafe
       const corners = [[-1, -1, 1], [1, -1, -1], [-1, 1, -1], [1, 1, 1]];
       for (const [sx, sy, roller] of corners) {
         const cx = sx * (w / 2 - ww / 2 - 1);
@@ -886,15 +888,18 @@
         ctx.fillRect(cx - ww / 2, cy - wl / 2, ww, wl);
         ctx.beginPath();
         for (let i = -1; i <= 1; ++i) {
-          ctx.moveTo(cx - ww / 2, cy + i * wl / 4 - roller * ww / 2);
-          ctx.lineTo(cx + ww / 2, cy + i * wl / 4 + roller * ww / 2);
+          const slant = tank ? 0 : roller * ww / 2;
+          ctx.moveTo(cx - ww / 2, cy + i * wl / 4 - slant);
+          ctx.lineTo(cx + ww / 2, cy + i * wl / 4 + slant);
         }
         ctx.stroke();
       }
-      // Asterisk center wheels, straight omnis
+      // the middle pair: a tank's traction wheels, full length and solid; the Asterisk's straight
+      // omnis, shorter
       for (const sx of [-1, 1]) {
         const cx = sx * (w / 2 - ww / 2 - 1);
-        ctx.fillRect(cx - ww / 2, -wl / 2.4, ww, wl / 1.2);
+        if (tank) ctx.fillRect(cx - ww / 2, -wl / 2, ww, wl);
+        else ctx.fillRect(cx - ww / 2, -wl / 2.4, ww, wl / 1.2);
       }
       if (!details) return;
       // tracking wheels where OdometryConfig's offsets put them (see world.js: a positive vertical

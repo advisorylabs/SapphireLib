@@ -145,7 +145,10 @@
       this.robot.drivetrain.stop();
     }
 
-    /** Driver control, robot-centric, like holonomic() in voltage mode. -1 to 1 each. */
+    /**
+     * Driver control, robot-centric, like holonomic() in voltage mode, or a tank's arcade() (which
+     * drops the strafe). -1 to 1 each.
+     */
     setDriverInput(throttle, strafe, turn) {
       this.driverInput = { throttle, strafe, turn };
     }

@@ -7,9 +7,18 @@ JavaScript: no install and no build step. It works offline; the only thing it fe
 and it falls back to a system font.
 
 It runs the robot program's own math, ported line for line from the library: odometry and its
-correction, the particle filter and `MonteCarloLocalizer`, the holonomic drivetrain's motions
-(`moveToPoint()`, `moveToPose()`, `turnToHeading()`, `followPath()`, `followTrajectory()` and its
-planner), and Auto-Tune's gain design.
+correction, the particle filter and `MonteCarloLocalizer`, the drivetrains' motions (the tank's
+`moveToPoint()`, boomerang `moveToPose()`, `turnToHeading()`, `driveDistance()`, pure pursuit
+`followPath()` and `approach()`; the holonomic drive's, with `followTrajectory()` and its planner),
+and Auto-Tune's gain design.
+
+The robot is a tank since 2026-11-21 (six 2.75in wheels, omnis on the corners and traction in the
+middle, `src/robot/devices.cpp`), so the simulator is too: the Robot tab's **Tank / Holonomic**
+switch picks the chassis (`world.js`'s `settings.drive`), and the robot program builds the matching
+drivetrain. The trajectory follower is holonomic only until the tank's (RAMSETE) lands, so the
+Trajectory tour, Branch at speed and the Paths tab's run go on the holonomic drive whichever is
+picked, and say so; on a tank, `strafe()` and the trajectory calls print that they need a holonomic
+drivetrain and do nothing, as `auton.cpp` does.
 The chassis it drives is the model Auto-Tune measures. So what you see here is what the robot does,
 up to how well the simulated world matches the real one. [`docs/LOCALIZATION.md`](../../docs/LOCALIZATION.md)
 explains the localizer itself.
@@ -34,10 +43,10 @@ showing someone how MCL works.
 | File | What |
 |---|---|
 | `mcl.js` | Ports of the localization math: `Rng` (with the ziggurat), `LookupTable`, `FieldMap` and `ParallelRayCaster`, the sensor model and `ReadingScorer`, `ParticleFilter`, `sampleParticles()`, `computeOdometryDelta()`, `correctionStep()` |
-| `world.js` | The physical world: the chassis (three `PlantSim` axes from the analyzer's `model.js`), tracking wheels, IMU, distance sensors, collisions, bumps, the defender |
+| `world.js` | The physical world: the chassis (`PlantSim` axes from the analyzer's `model.js`: forward and turn, and strafe on a holonomic drive; a tank's never moves sideways but where a wall or a bump puts it), tracking wheels, IMU, distance sensors, collisions, bumps, the defender |
 | `field.js` | Override's field (2026-27) from the game manual's Appendix A: tile seams, tape and zones, Goals, Loaders, Toggles, the starting Cups and Pins; and the Paths tab's checks against it (the robot's footprint against the Goals, Loaders and walls, a start against SG1), and `wallResetCheck()`: whether a wall reset's beam cone sees clean wall there, or a Goal, a Loader, the Cups and Pins along the walls, or a Toggle |
 | `trajectory.js` | Ports of the trajectory planner and follower math: `samplePath()`, `generateTrajectory()` (with `from` and `endSpeedInPerS`, for branching), `Trajectory`, the holonomic feedforward, `trackingErrors()`, and a chain's junction checks |
-| `robot.js` | The robot program: `Imu`, `Odometry` (with its odometers), `MonteCarloLocalizer` (and `resetFromWall()`), the drivetrain and its motions (generators that yield where the C++ calls `pros::delay(10)`, with the voltage cap, chaining and turn direction), `TrajectoryFollower`, and Auto-Tune's gain design |
+| `robot.js` | The robot program: `Imu`, `Odometry` (with its odometers), `MonteCarloLocalizer` (and `resetFromWall()`), the drivetrains and their motions (generators that yield where the C++ calls `pros::delay(10)`, with the voltage cap, chaining and turn direction): `TankDrivetrain` (`tank_drivetrain.cpp`, with `boomerang_math.cpp`'s `boomerangStep()`) and the holonomic `Drivetrain`, `TrajectoryFollower`, and Auto-Tune's gain design |
 | `auton.js` | The auton functions (`sapphirelib/auton/auton.hpp`) for a simulated robot: the same calls `src/robot/autons.cpp` makes, as generators, with background motions taking turns with the routine a tick at a time |
 | `macros.js` | The lift, the claw and the extender for routines (`include/robot/macros.hpp`): `setLiftLevel()`, `liftScoreDeg()`, `waitForLift()`, `setClawClosed()`, `setAutoClaw()` and the rest, on `macros.cpp`'s ladder and loop, with the field's Pins picked up and stacked on Goals, and autoClaw's lead (`clawtiming.js`'s rule) on a claw sensor that measures every 33 ms, 15 ms late. The lift's model, the pistons' speed and where the claw holds a Pin are guesses, said so at the top |
 | `vision.js` | The AI Vision sensor: `target_approach.cpp`'s camera math (`cameraBearingDeg()`, `onCameraRay()` and the rest), a simulated sensor (a pinhole camera running its AI model of the game elements: every Pin and Cup in its view an object detection labeled with its class, the Override playground's names, `YellowPin` the yellow/yellow Pin; a frame every 33 ms, 35 ms late; its numbers guesses said so at the top; `world.settings.camera` changes them, `{ unplugged: true }` for none), and `src/robot/vision.cpp`'s `PinSight`, which can steer a run onto the Pin it sees (no routine does now). `robot.js` has the approach it steers (`TargetApproach`, `approach()`) |
@@ -52,9 +61,20 @@ showing someone how MCL works.
 It also loads four of the analyzer's files: `slt.js` (reading logs), `demo.js` (writing them),
 `tunefile.js` (`TUNE.CFG`) and `mclcal.js` (measuring the localizer's world from logs).
 
-The simulated chassis is the three axis models Auto-Tune measures, with the six motors and the
-Asterisk center wheels folded in, as they are when Auto-Tune measures the whole chassis at once.
-Per-motor effects (thermal derating, the center wheels' drift correction) aren't simulated. The
+The simulated chassis is the axis models Auto-Tune measures, with the motors folded in, as they
+are when Auto-Tune measures the whole chassis at once: forward and turn on the tank, plus strafe on
+the holonomic drive. Per-motor effects (thermal derating, one side saturating before the other)
+aren't simulated.
+
+A tank turns while it drives, where the holonomic drive's routines hold their heading, and that
+costs the localizer: a beam read mid-turn is tens of milliseconds stale in a way it only
+compensates along the beam. At the same turn rate both chassis read alike (about 40% of readings
+over 2in off above 90 deg/s), but the tank's routines spend 46% of their readings turning faster
+than 30 deg/s against the holonomic drive's 9%. So the tank's error swings wider through a routine
+(`sim.test.js` holds it to 1.25in at the end and 3.25in at the worst on worn wheels, against the
+holonomic drive's 1 and 2.5), and calibrating a world from tank logs reads that staleness as extra
+noise and outliers, which is why `tuner.test.js` checks calibration on holonomic logs. The MCL tank
+work is meant to close that gap. The
 tracking wheels are mounted where `OdometryConfig`'s offsets say, under the sign convention its arc
 correction uses (see the note in `world.js`).
 

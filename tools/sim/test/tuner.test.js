@@ -20,9 +20,20 @@ const TF = require('../../analyzer/js/tunefile.js');
 const KNOWN = { sensorNoiseScale: 2, sensorDropoutPct: 8, sensorOutlierPct: 5, sensorDelayMs: 40,
   wheelDiameterErrorPct: 2.5 };
 
+// These check that calibration and the search find a world they're given, on logs of the holonomic
+// drive, which they were built and checked on. The world is the robot's tank by default now, and a
+// tank turns while it drives: 46% of its beam readings come at over 30 deg/s, against 9% for the
+// holonomic drive's routines, and a reading taken mid-turn is tens of milliseconds stale in a way
+// the localizer only compensates along the beam. On tank logs that reads as extra sensor noise
+// (2.4 for a world of 2), outliers in a clean world (2%), and a matched delay far short of the
+// true one. That's the localizer's to fix (the MCL tank work), not these tests' to hide, so they
+// stay on the drive their numbers hold for until it lands.
+const HOLONOMIC = (world) => Object.assign({ drive: 'holonomic' }, world);
+
 function logsIn(world, { seeds = [11, 12, 13], extra = {} } = {}) {
   return ['tour', 'laps', 'sprints'].map((routine, i) =>
-    T.recordedLog(Object.assign({ id: routine, routine, world }, extra), T.defaultConfig(), seeds[i], 900001 + i));
+    T.recordedLog(Object.assign({ id: routine, routine, world: HOLONOMIC(world) }, extra), T.defaultConfig(),
+      seeds[i], 900001 + i));
 }
 
 test('the tuner and the robot agree on every default', () => {
@@ -128,7 +139,8 @@ test('the search climbs out of a bad start, and it holds on seeds it never saw',
   const bad = Object.assign(T.defaultConfig(), {
     'filter.motionNoise.perInch': 0.01, 'filter.beam.outlierProbability': 0.015, 'filter.beam.minSigmaIn': 0.25,
   });
-  const cases = T.standardCases().filter((c) => c.id === 'worn' || c.id === 'crowded');
+  const cases = T.standardCases().filter((c) => c.id === 'worn' || c.id === 'crowded')
+    .map((c) => Object.assign({}, c, { world: HOLONOMIC(c.world) }));
   const result = T.finish(T.search({
     start: bad, cases, budget: 24, seeds: [7, 11], holdoutSeeds: [101, 202],
     params: ['filter.motionNoise.perInch', 'filter.beam.outlierProbability', 'filter.beam.minSigmaIn'],
