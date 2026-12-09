@@ -264,6 +264,49 @@ test('a point\'s claw actions go out in the routine, and come back', () => {
   assert.ok(P.toCpp(doc).includes('    followTrajectory(kLeftRush);'));
 });
 
+test('a section\'s direction goes out as DriveDirection, comes back, flips on Reverse, and the tank follows it', () => {
+  const doc = P.fromSections(SMALL, 'left rush');
+  assert.deepEqual(doc.sections.map((s) => s.direction), ['automatic', 'automatic', 'automatic']);
+  // left at automatic, the C++ doesn't change
+  assert.ok(!P.toCpp(doc).includes('.direction'));
+  doc.sections[1].direction = 'reverse';
+  const text = P.toCpp(doc);
+  assert.ok(text.includes([
+    '     .stopAtEnd = true,',
+    '     .direction = sapphirelib::motion::DriveDirection::reverse},',
+  ].join('\n')), text);
+  const parsed = P.parseCpp(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.deepEqual(P.toSections(parsed.doc), P.toSections(doc));
+  // by hand, with autons.cpp's shorter name; a value DriveDirection doesn't have is a mistake
+  const hand = P.parseCpp('kX{{.waypoints = {{.xIn = 0, .yIn = 0}, {.xIn = 0, .yIn = 24}}, .direction = DriveDirection::forward}};');
+  assert.ok(hand.ok, hand.error);
+  assert.equal(hand.doc.sections[0].direction, 'forward');
+  assert.match(P.parseCpp('kX{{.waypoints = {{.xIn = 0, .yIn = 0}}, .direction = DriveDirection::sideways}};').error,
+    /must be DriveDirection::automatic, forward or reverse/);
+  // a split keeps it on both halves; Reverse backs through what led front first, and twice is the same
+  const split = P.fromSections([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 12 }, { xIn: 0, yIn: 24 }],
+    direction: 'forward' }]);
+  P.splitAt(split, 1);
+  assert.deepEqual(split.sections.map((s) => s.direction), ['forward', 'forward']);
+  P.reverse(doc);
+  assert.deepEqual(doc.sections.map((s) => s.direction), ['automatic', 'forward', 'automatic']);
+  P.reverse(doc);
+  assert.deepEqual(doc.sections.map((s) => s.direction), ['automatic', 'reverse', 'automatic']);
+  // what the planner gets: backing to a point ahead, still facing the start's way
+  const models = { forward: { kS: 1.0, kV: 0.2, kA: 0.045 }, turn: { kS: 0.6, kV: 0.045, kA: 0.0065 } };
+  const back = P.fromSections([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: -24 }], direction: 'reverse' }]);
+  const result = P.planFor(true, P.toSections(back), models);
+  assert.ok(result.ok, result.error);
+  assert.ok(result.trajectory.samples.every((s) => s.forwardPerIn === -1));
+  // and two ends in one run, with no stop between, is the planner's error to show
+  const clash = P.fromSections([
+    { waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 24 }], direction: 'forward' },
+    { waypoints: [{ xIn: 0, yIn: 48 }], direction: 'reverse' },
+  ]);
+  assert.match(P.planFor(true, P.toSections(clash), models).error, /without a stop/);
+});
+
 test('actions stay on their points through editing and reversing', () => {
   const doc = P.fromSections(SMALL, 'left rush');
   P.setAction(doc, 2, 'claw', 'open');

@@ -299,6 +299,8 @@
       maxCorrectionRateInPerS: 18.0,
       minCorrectionRateInPerS: 4.0,
       correctionTimeS: 0.25,
+      maxCorrectionJumpIn: 6.0,
+      correctionJumpPerIn: 0.02,
     }, overrides);
     const filter = overrides.filter || {};
     config.filter = L.filterConfig(Object.assign({}, filter, {
@@ -320,6 +322,15 @@
     return Math.min(Math.max(remainingIn / config.correctionTimeS, floor), config.maxCorrectionRateInPerS);
   }
 
+  /**
+   * localizer_config.cpp's correctionJumpLimitIn(): the furthest a correction may move from the last
+   * one taken, maxCorrectionJumpIn plus correctionJumpPerIn of the travel since; no cap at 0.
+   */
+  function correctionJumpLimitIn(config, travelIn) {
+    if (!(config.maxCorrectionJumpIn > 0)) return Infinity;
+    return config.maxCorrectionJumpIn + config.correctionJumpPerIn * Math.max(travelIn, 0);
+  }
+
   /** LocalizationStatus's blockedBy flags: why an update didn't correct odometry. */
   const BLOCKED = {
     correctionOff: 1 << 0,
@@ -329,6 +340,7 @@
     tooFewAgree: 1 << 4,
     refused: 1 << 5,
     spinning: 1 << 6,
+    tooBigJump: 1 << 7,
   };
 
   class MonteCarloLocalizer {
@@ -349,6 +361,10 @@
       this.lastResetCount = 0;
       this.lastRawPose = { xIn: 0, yIn: 0, headingDeg: 0 };
       this.lastUpdateMs = 0;
+      // monte_carlo_localizer.cpp: travel since the last correction taken, and whether
+      // maxCorrectionJumpIn applies (not from relocalizeGlobally() to the first correction after)
+      this.travelSinceCorrectionIn = 0;
+      this.jumpCapped = true;
       this.status = {
         estimate: { xIn: 0, yIn: 0, headingDeg: 0 }, spreadIn: 0, effectiveParticles: 0, sensorsUsed: 0,
         sensorsAgreeing: 0, correcting: false, blockedBy: 0, correctionXIn: 0, correctionYIn: 0, updates: 0,
@@ -380,6 +396,8 @@
         this.lastUpdateMs = nowMs;
         this.status.correctionXIn = 0;
         this.status.correctionYIn = 0;
+        this.travelSinceCorrectionIn = 0;
+        this.jumpCapped = !relocalize;
         this.restartRequested = false;
         restarted = true;
       } else if (this.restartRequested) {
@@ -394,6 +412,7 @@
       const dtS = (nowMs - this.lastUpdateMs) / 1000.0;
       this.lastRawPose = Object.assign({}, raw);
       this.lastUpdateMs = nowMs;
+      this.travelSinceCorrectionIn += Math.hypot(dxIn, dyIn);
       this.filter.predict(dxIn, dyIn, turnedDeg);
       this.work = { snapshot, raw, dxIn, dyIn, turnedDeg, dtS, restarted };
     }
@@ -478,6 +497,11 @@
       }
       const correctionXIn = measuresX ? w.estimate.xIn - w.raw.xIn : this.status.correctionXIn;
       const correctionYIn = measuresY ? w.estimate.yIn - w.raw.yIn : this.status.correctionYIn;
+      // and never one that jumps further from the last one taken than drift since could explain
+      const jumpIn = Math.hypot(correctionXIn - this.status.correctionXIn, correctionYIn - this.status.correctionYIn);
+      if (this.jumpCapped && jumpIn > correctionJumpLimitIn(config, this.travelSinceCorrectionIn)) {
+        blockedBy |= BLOCKED.tooBigJump;
+      }
       // the gap left: the target, less the correction odometry has applied so far
       const p = w.snapshot.pose;
       const rate = correctionRateInPerS(config, Math.hypot(correctionXIn - (p.xIn - w.raw.xIn),
@@ -501,6 +525,8 @@
       if (correcting) {
         st.correctionXIn = correctionXIn;
         st.correctionYIn = correctionYIn;
+        this.travelSinceCorrectionIn = 0;
+        this.jumpCapped = true;
       }
       st.updates++;
     }
@@ -1871,6 +1897,7 @@
     localizerConfig,
     BLOCKED,
     correctionRateInPerS,
+    correctionJumpLimitIn,
     MonteCarloLocalizer,
     ExitTracker,
     toLocalFrame,

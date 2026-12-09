@@ -35,13 +35,13 @@ test('liftScoreDeg() dips 30 degrees past halfway to the level below, as macros.
       m.setLiftLevel(m.Goal.alliance, level);
       dips.push(m.liftScoreDeg());
     }
-    // MEDIUM has no L1: it goes to L2, 425 degrees, and dips toward the bottom
+    // MEDIUM's L1, 280 degrees, dips toward the bottom
     m.setLiftLevel(m.Goal.medium, 1);
     dips.push(m.liftScoreDeg());
     yield* a.delay(10);
   });
-  // ALLIANCE's ladder is 0, 225, 370, 635, 910, 1170, 1430
-  assert.deepEqual(dips, [0, 82.5, 267.5, 472.5, 1270, 182.5]);
+  // ALLIANCE's ladder is 0, 150, 282, 540, 730, 940, 1105
+  assert.deepEqual(dips, [0, 45, 186, 381, 992.5, 110]);
 });
 
 test('the lift climbs to its level on its own loop, and waitForLift() says when it\'s there', () => {
@@ -49,7 +49,7 @@ test('the lift climbs to its level on its own loop, and waitForLift() says when 
   let atMs = null;
   let early = null;
   const sim = run(kClear, function* (a, m, s) {
-    m.setLiftLevel(m.Goal.alliance, 3); // 635 degrees
+    m.setLiftLevel(m.Goal.alliance, 3); // 540 degrees
     early = yield* m.waitForLift(100);
     arrived = yield* m.waitForLift(1500);
     atMs = s.world.timeMs;
@@ -57,7 +57,7 @@ test('the lift climbs to its level on its own loop, and waitForLift() says when 
   const st = sim.robot.macros.status();
   assert.equal(early, false);
   assert.equal(arrived, true);
-  assert.ok(Math.abs(st.liftDeg - 635) <= 15, `${st.liftDeg}`);
+  assert.ok(Math.abs(st.liftDeg - 540) <= 15, `${st.liftDeg}`);
   // full power up most of the way: well under a second
   assert.ok(atMs > 200 && atMs < 800, `there at ${atMs} ms`);
   assert.equal(st.level, 3);

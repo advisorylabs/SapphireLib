@@ -200,6 +200,8 @@ void MonteCarloLocalizer::update() {
         // setPose() cleared odometry's correction
         correctionXIn_.store(0.0);
         correctionYIn_.store(0.0);
+        travelSinceCorrectionIn_ = 0.0;
+        jumpCapped_ = !relocalize;
         restartRequested_.store(false);
     } else if (restartRequested_.exchange(false)) {
         // around odometry's pose, its correction kept: the estimate starts where odometry is
@@ -213,6 +215,7 @@ void MonteCarloLocalizer::update() {
     const double dtS = (nowMs - lastUpdateMs_) / 1000.0;
     lastRawPose_ = raw;
     lastUpdateMs_ = nowMs;
+    travelSinceCorrectionIn_ += std::hypot(dxIn, dyIn);
     filter_.predict(dxIn, dyIn, turnedDeg);
 
     // readings describe a moment about sensorLatencyMs ago: point the beams the way the robot
@@ -226,9 +229,14 @@ void MonteCarloLocalizer::update() {
 
     std::uint32_t used = 0;
     for (std::size_t s = 0; s < sensors_.size(); ++s) {
-        DistanceReading reading =
-            distanceReadingFromMm(sensors_[s].get_distance(), sensors_[s].get_confidence(),
-                                  config_.minConfidence, config_.filter.beam);
+        // the raw reading, its confidence and the object's size, for the update callback (logged
+        // as "mcl.size")
+        BeamSample& sample = beams_[s];
+        sample.rawMm = sensors_[s].get_distance();
+        sample.confidence = sensors_[s].get_confidence();
+        sample.objectSize = sensors_[s].get_object_size();
+        DistanceReading reading = distanceReadingFromMm(sample.rawMm, sample.confidence,
+                                                        config_.minConfidence, config_.filter.beam);
         if (spinning) reading.valid = false;
         const SensorRay ray = sensorRay(0.0, 0.0, beamHeadingDeg, filter_.sensors()[s]);
         const double closingSpeed = velocityX * ray.dirX + velocityY * ray.dirY;
@@ -291,6 +299,13 @@ void MonteCarloLocalizer::update() {
     }
     const double correctionXIn = measuresX ? estimate.xIn - raw.xIn : correctionXIn_.load();
     const double correctionYIn = measuresY ? estimate.yIn - raw.yIn : correctionYIn_.load();
+    // and never one that jumps further from the last one taken than drift since could explain:
+    // off the field, room walls matched to field walls threw it 8 to 28in (SL000121-136)
+    const double jumpIn =
+        std::hypot(correctionXIn - correctionXIn_.load(), correctionYIn - correctionYIn_.load());
+    if (jumpCapped_ && jumpIn > correctionJumpLimitIn(config_, travelSinceCorrectionIn_)) {
+        blockedBy |= LocalizationStatus::kTooBigJump;
+    }
     // eased in faster the further it is from what odometry has applied so far
     const double rateInPerS =
         correctionRateInPerS(config_, std::hypot(correctionXIn - (snapshot.pose.xIn - raw.xIn),
@@ -314,6 +329,8 @@ void MonteCarloLocalizer::update() {
     if (correcting) {
         correctionXIn_.store(correctionXIn);
         correctionYIn_.store(correctionYIn);
+        travelSinceCorrectionIn_ = 0.0;
+        jumpCapped_ = true;
     }
     updates_.fetch_add(1);
     // the callback's own cost isn't the localizer's, so the clock stops here

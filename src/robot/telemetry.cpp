@@ -53,6 +53,9 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // can't answer, a gap in the column rather than a spike.
 double reading(double value) { return std::isfinite(value) ? value : kNaN; }
 
+// The same for a whole-number reading: PROS_ERR while the sensor can't answer.
+double reading(std::int32_t value) { return value == PROS_ERR ? kNaN : static_cast<double>(value); }
+
 // "traj.plan": at most about this many rows per trajectory (every few
 // samples, about 2in apart on a long path), plus its stops and its last
 // point. Written in one burst, so the channel's ring holds them all.
@@ -173,8 +176,12 @@ void startTelemetry() {
     //    why it didn't correct (LocalizationStatus's k* flags, 0 when it
     //    did), and the heading the beams were cast at;
     //  - "mcl.pts": 24 particles picked by weight, as offsets from that
-    //    update's estimate, every 5th update, in four rows of six.
-    // The last two add about a tenth to what the logger writes. Like the
+    //    update's estimate, every 5th update, in four rows of six;
+    //  - "mcl.size": each sensor's raw reading (mm, 9999 for nothing seen),
+    //    its confidence (0 to 63) and the size of what it sees (0 to 400, -1
+    //    unknown), before any filtering. What a size filter's range comes
+    //    from: tools/telemetry/size_digest.py sums it up.
+    // mcl.state and mcl.pts add about a tenth to what the logger writes. Like the
     // poll() sources, nothing while disabled under competition control, when
     // the robot sits still in the queue.
     Channel& mclLog = log.channel("mcl",
@@ -193,8 +200,11 @@ void startTelemetry() {
         "mcl.pts",
         {"dx0", "dy0", "dx1", "dy1", "dx2", "dy2", "dx3", "dy3", "dx4", "dy4", "dx5", "dy5"},
         {.capacity = 32, .decimals = 2});
+    Channel& sizeLog = log.channel(
+        "mcl.size", {"mm0", "c0", "s0", "mm1", "c1", "s1", "mm2", "c2", "s2", "mm3", "c3", "s3"},
+        {.capacity = 64, .decimals = 0});
     localizer().setUpdateCallback([mcl = &mclLog, beams = &beamLog, state = &stateLog,
-                                   points = &pointLog, updates = std::uint32_t{0},
+                                   points = &pointLog, sizes = &sizeLog, updates = std::uint32_t{0},
                                    sample =
                                        std::array<Particle, kParticleRows * kParticlesPerRow>{}](
                                       const LocalizerUpdate& update) mutable {
@@ -221,6 +231,14 @@ void startTelemetry() {
             values[3 * i + 2] = present ? beam.closingSpeedInPerS : kNone;
         }
         beams->record(values, 12);
+        for (std::size_t i = 0; i < 4; ++i) {
+            const bool present = i < update.beams.size();
+            const BeamSample beam = present ? update.beams[i] : BeamSample{};
+            values[3 * i] = present ? reading(beam.rawMm) : kNaN;
+            values[3 * i + 1] = present ? reading(beam.confidence) : kNaN;
+            values[3 * i + 2] = present ? reading(beam.objectSize) : kNaN;
+        }
+        sizes->record(values, 12);
 
         const sapphirelib::localization::Estimate& estimate = update.estimate;
         const sapphirelib::localization::RecoveryFit& fit = update.fit;
@@ -334,6 +352,7 @@ void startTelemetry() {
         std::snprintf(name, sizeof(name), "motor.lift%c", static_cast<char>('A' + i));
         log.motor(name, ports::kLiftMotors[i]);
     }
+    log.motor("motor.halfTurn", ports::kHalfTurnMotor);
 
     // The driver's sticks and buttons, recorded by logDriver() each opcontrol
     // tick. Capacity 128 is 2.5s at 20ms.

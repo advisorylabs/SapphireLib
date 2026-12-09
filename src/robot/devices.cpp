@@ -185,8 +185,9 @@ MonteCarloLocalizer& localizer() {
     // moveToPoint()/moveToPose()/followPath() drives by the corrected pose
     // with the same Auto-Tuned PIDs. Heading stays the IMU's.
     //
-    // The map is the perimeter and the four loaders (fieldMap() above), origin
-    // in the middle of the field. Game elements get pushed around, and one in
+    // The map is the perimeter, the four loaders, the center goal, the Midfield
+    // Cups and the Pins the sensors can see (fieldMap() above), origin in the
+    // middle of the field. Game elements get pushed around, and one in
     // the map where it no longer is does more harm than one missing from it:
     // a reading off something that isn't in the map is treated as an outlier,
     // and the other sensors carry on. Try a change in the simulator

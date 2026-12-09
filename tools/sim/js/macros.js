@@ -91,9 +91,9 @@
   // the ladder, in motor degrees: each goal's bottom, then its levels (firstLevel is the L number
   // of its entry 1)
   const LADDER = {
-    alliance: { name: 'ALLIANCE', deg: [0, 225, 370, 635, 910, 1170, 1430], firstLevel: 1 },
-    medium: { name: 'MEDIUM', deg: [0, 425, 705, 975, 1245, 1520], firstLevel: 2 },
-    center: { name: 'CENTER', deg: [0, 630, 915, 1170, 1450], firstLevel: 2 },
+    alliance: { name: 'ALLIANCE', deg: [0, 150, 282, 540, 730, 940, 1105], firstLevel: 1 },
+    medium: { name: 'MEDIUM', deg: [0, 280, 360, 560, 775, 990], firstLevel: 1 },
+    center: { name: 'CENTER', deg: [0, 330, 480, 680, 890, 1095], firstLevel: 1 },
   };
   const Goal = { alliance: 'alliance', medium: 'medium', center: 'center' };
 
@@ -117,8 +117,9 @@
   const kJawBackIn = 1.5;
   // how far off a Goal's middle a Pin let go of still lands on it
   const kGoalCatchIn = 1.25;
-  // the lift above this counts as up, for landing on a Goal rather than dropping on the floor
-  const kLiftUpDeg = 50.0;
+  // the lift above this counts as up, for landing on a Goal rather than dropping on the floor: under
+  // the lowest score's dip (ALLIANCE's L1 dips to 45 since the 2026-12-04 heights)
+  const kLiftUpDeg = 30.0;
 
   /** sapphirelib::TimedFlag: a value, and since when it's been that. */
   class TimedFlag {

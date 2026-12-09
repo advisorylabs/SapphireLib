@@ -1,7 +1,7 @@
 /*
  * SapphireLib simulator: pathview.js
  *
- * The Paths tab: draw a trajectory chain on the field, split it into
+ * The path planner (planner.html, planner.js): draw a trajectory chain on the field, split it into
  * sections with their own limits, see the speed the planner gives it, drive
  * it in the simulator, and copy it out as C++ for src/robot/autons.cpp (and
  * paste that back in to keep editing). The robot plans the same chain with
@@ -12,13 +12,15 @@
  * alliance's or the other Quadrant's.
  *
  * The path document, and its C++ in both directions, are plain functions
- * that also load under Node for the tests. build() wires the tab, in a
- * browser only.
+ * that also load under Node for the tests. build() wires the planner's
+ * panels, in a browser only.
  *
  * A document is { name, waypoints: [{ xIn, yIn, headingDeg }] (headingDeg
  * null for none), breaks, sections }: section k ends at waypoint breaks[k]
  * (each section after the first starts from the previous one's last point),
- * and sections[k] is { constraints, stopAtEnd }. A waypoint may also say what
+ * and sections[k] is { constraints, stopAtEnd, direction }: direction is which
+ * end leads on a tank (TrajectorySection::direction), 'automatic', 'forward'
+ * or 'reverse' (DIRECTIONS). A waypoint may also say what
  * the robot's claw does on reaching it: claw 'open' or 'close' (see ACTIONS),
  * absent for nothing. They go out in the
  * routine Copy C++ writes after the sections: the trajectory in the background
@@ -57,6 +59,16 @@
   ];
   // each mechanism's field and name, in ACTIONS' order
   const MECHANISMS = [['claw', 'Claw']];
+  // TrajectorySection::direction's values (DriveDirection), and what the tab calls them
+  const DIRECTIONS = [
+    { value: 'automatic', label: 'Auto', title: 'Goes along with the rest of its run; if no section of the run says, '
+      + 'the end that faces the run\'s first point leads' },
+    { value: 'forward', label: 'Front', title: 'Drives this section front first (DriveDirection::forward)' },
+    { value: 'reverse', label: 'Back', title: 'Backs through this section (DriveDirection::reverse)' },
+  ];
+  const kDirectionEnum = 'sapphirelib::motion::DriveDirection';
+  const directionOf = (section) => (section && DIRECTIONS.some((d) => d.value === section.direction) ? section.direction
+    : 'automatic');
 
   // --- The document -----------------------------------------------------------------------------
 
@@ -65,7 +77,8 @@
   }
 
   function emptyDoc(name = 'path') {
-    return { name, waypoints: [], breaks: [], sections: [{ constraints: T.trajectoryConstraints(), stopAtEnd: false }] };
+    return { name, waypoints: [], breaks: [],
+      sections: [{ constraints: T.trajectoryConstraints(), stopAtEnd: false, direction: 'automatic' }] };
   }
 
   /** A document from a chain of sections (TrajectorySection-shaped objects). */
@@ -76,9 +89,12 @@
         doc.waypoints.push({ xIn: w.xIn, yIn: w.yIn, headingDeg: w.headingDeg === undefined ? null : w.headingDeg });
       }
       if (k + 1 < sections.length) doc.breaks.push(doc.waypoints.length - 1);
-      doc.sections.push({ constraints: T.trajectoryConstraints(section.constraints), stopAtEnd: !!section.stopAtEnd });
+      doc.sections.push({ constraints: T.trajectoryConstraints(section.constraints), stopAtEnd: !!section.stopAtEnd,
+        direction: directionOf(section) });
     });
-    if (doc.sections.length === 0) doc.sections.push({ constraints: T.trajectoryConstraints(), stopAtEnd: false });
+    if (doc.sections.length === 0) {
+      doc.sections.push({ constraints: T.trajectoryConstraints(), stopAtEnd: false, direction: 'automatic' });
+    }
     return doc;
   }
 
@@ -93,7 +109,8 @@
         if (w.headingDeg !== null && w.headingDeg !== undefined) point.headingDeg = w.headingDeg;
         return point;
       });
-      out.push({ waypoints, constraints: clone(doc.sections[k].constraints), stopAtEnd: doc.sections[k].stopAtEnd });
+      out.push({ waypoints, constraints: clone(doc.sections[k].constraints), stopAtEnd: doc.sections[k].stopAtEnd,
+        direction: directionOf(doc.sections[k]) });
       start = end + 1;
     }
     return out;
@@ -153,14 +170,16 @@
     const k = sectionOf(doc, j);
     doc.breaks.splice(k, 0, j);
     const original = doc.sections[k];
-    doc.sections.splice(k + 1, 0, { constraints: clone(original.constraints), stopAtEnd: original.stopAtEnd });
+    doc.sections.splice(k + 1, 0, { constraints: clone(original.constraints), stopAtEnd: original.stopAtEnd,
+      direction: directionOf(original) });
     original.stopAtEnd = false;
     return true;
   }
 
   /**
    * The same chain driven backward: the points in reverse, each junction's stop moved to the
-   * section that now ends there, and the start facing the way the old end did.
+   * section that now ends there, and the start facing the way the old end did. A section that led
+   * front first backs through it now, and the other way round.
    */
   function reverse(doc) {
     const n = doc.waypoints.length;
@@ -172,9 +191,11 @@
     if (points[0].headingDeg === null) points[0].headingDeg = endHeading;
     const breaks = doc.breaks.map((b) => n - 1 - b).reverse();
     // reversed section k ends where old section (count - 2 - k) did
+    const flipped = { automatic: 'automatic', forward: 'reverse', reverse: 'forward' };
     const sections = doc.sections.slice().reverse().map((s, k, all) => ({
       constraints: s.constraints,
       stopAtEnd: k + 1 < all.length ? all[k + 1].stopAtEnd : false,
+      direction: flipped[directionOf(s)],
     }));
     Object.assign(doc, { waypoints: points, breaks, sections });
   }
@@ -310,6 +331,7 @@
       const constraints = constraintsLiteral(section.constraints);
       if (constraints) body.push(`     .constraints = ${constraints}`);
       if (section.stopAtEnd) body.push('     .stopAtEnd = true');
+      if (section.direction !== 'automatic') body.push(`     .direction = ${kDirectionEnum}::${section.direction}`);
       lines.push(`${body.join(',\n')}},`);
     });
     lines.push('};');
@@ -386,6 +408,12 @@
         if (anyNamed && items.length) fail('mixed named and unnamed values');
         return anyNamed ? named : items;
       }
+      // a scoped enum's value, DriveDirection::reverse: its last name
+      const scoped = /^(?:[A-Za-z_]\w*\s*::\s*)+([A-Za-z_]\w*)/.exec(source.slice(i));
+      if (scoped) {
+        i += scoped[0].length;
+        return { enumValue: scoped[1] };
+      }
       const m = /^(true|false|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)[fF]?/.exec(source.slice(i));
       if (!m) fail('expected a number, true, false, or {');
       i += m[0].length;
@@ -405,7 +433,14 @@
             throw new Error(`section ${k}: every waypoint needs .xIn and .yIn`);
           }
         }
-        return { waypoints: s.waypoints, constraints: s.constraints || {}, stopAtEnd: s.stopAtEnd === true };
+        let direction = 'automatic';
+        if (s.direction !== undefined) {
+          direction = s.direction && s.direction.enumValue;
+          if (!DIRECTIONS.some((d) => d.value === direction)) {
+            throw new Error(`section ${k}: .direction must be DriveDirection::automatic, forward or reverse`);
+          }
+        }
+        return { waypoints: s.waypoints, constraints: s.constraints || {}, stopAtEnd: s.stopAtEnd === true, direction };
       });
       const name = nameMatch ? nameMatch[1].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase() : 'pasted';
       const doc = fromSections(chain, name);
@@ -514,14 +549,18 @@
     return { text: parts.join(' '), warn: problems.length > 0 || start.oversize || hits.length > 0, hits };
   }
 
-  // --- The tab (browser only) ------------------------------------------------------------------
+  // --- The planner's panels (browser only) ----------------------------------------------------
 
   /**
-   * Wires the Paths tab. `ctx` is the page's: { $, el, fmt, segmented,
+   * Wires the planner's panels. `ctx` is the page's: { $, el, fmt, segmented,
    * setSegment, slt, options, renderer, runPath(routine), tuneModels(),
-   * defaultChain } where tuneModels() is the axis models of the TUNE.CFG the
-   * Tune tab has open, or null, slt is the analyzer's log reader, and
-   * defaultChain is the path a first visit starts with.
+   * openTune(text, name), pathShown(doc), defaultChain } where tuneModels() is
+   * the axis models of the TUNE.CFG the page has open, or null; openTune()
+   * reads one dropped with the logs and says { ok, text }; pathShown() hears
+   * of every path shown whole (the page puts the robot at its start); slt is
+   * the analyzer's log reader; and defaultChain is the path a first visit
+   * starts with. runPath()'s routine carries plannedS and the plan's end
+   * pose, `end`, for the page to say how the run went.
    */
   function build(ctx) {
     const { $, el, fmt } = ctx;
@@ -620,9 +659,8 @@
     }
 
     /**
-     * The models the robot's logs say it ran, for "Logged models": from the
-     * Tune tab's logs as well as this tab's own. `select` switches to them,
-     * when the logs were opened here for that.
+     * The models the robot's logs say it ran, for "Logged models". `select`
+     * switches to them, when the logs were opened for that.
      */
     function logStatus(text, warn = false) {
       const box = $('path-log-status');
@@ -656,6 +694,17 @@
       const logs = [];
       const problems = [];
       for (const file of files) {
+        // a TUNE.CFG: its models, for "TUNE.CFG's"
+        if (/\.cfg$/i.test(file.name) && ctx.openTune) {
+          const opened = ctx.openTune(await file.text(), file.name);
+          logStatus(opened.text, !opened.ok);
+          if (opened.ok) {
+            state.modelsSource = 'tune';
+            ctx.setSegment($('path-models-seg'), 'tune');
+            changed();
+          }
+          continue;
+        }
         try {
           logs.push(ctx.slt.parse(await file.text(), file.name));
         } catch (error) {
@@ -800,6 +849,21 @@
         ]);
         const budget = numberInput(c.voltageBudget, 0.5, (v) => { c.voltageBudget = Math.min(12, Math.max(0, v)); changed(); },
           { min: 0, max: 12, 'aria-label': `Section ${k} voltage budget` });
+        // which end leads (a tank's): one segmented switch per section
+        const direction = directionOf(section);
+        const tank = isTank();
+        const leads = el('div', { class: 'segments mini-seg', role: 'group', 'aria-label': `Section ${k} leads with` },
+          DIRECTIONS.map((option) => {
+            const button = el('button', {
+              type: 'button', text: option.label, title: option.title, 'aria-pressed': String(option.value === direction),
+            });
+            button.disabled = !tank;
+            button.addEventListener('click', () => {
+              section.direction = option.value;
+              changed();
+            });
+            return button;
+          }));
         const isLast = k === d.sections.length - 1;
         const stop = el('input', { type: 'checkbox' });
         stop.checked = isLast || section.stopAtEnd;
@@ -812,6 +876,9 @@
           el('label', { class: 'inline', title: 'The most any wheel may be planned to need; the rest of 12V is headroom' },
             ['Voltage budget (V)', budget]),
           grid,
+          el('div', { class: 'inline leads-row', title: tank ? 'A tank changes ends only at a stop: every section between two '
+            + 'stops leads with the same end' : 'A holonomic drive faces where the headings say: this is for a tank' },
+          ['Leads with', leads, tank ? null : el('span', { class: 'hint', text: 'tank only' })]),
           el('label', { class: 'inline', title: isLast ? 'The last section always stops' : 'Come to rest at this section\'s last point: the path may turn sharply there' },
             [stop, 'Stop at its end']),
         ]);
@@ -926,6 +993,7 @@
       renderSections();
       state.planDirty = true;
       replan();
+      if (ctx.pathShown) ctx.pathShown(doc());
     }
 
     // -- headings and colors --
@@ -1094,10 +1162,13 @@
       const planned = models();
       const sections = toSections(d);
       const tank = isTank();
+      const last = plan.trajectory.samples[plan.trajectory.samples.length - 1];
       ctx.runPath({
         name: `Path: ${d.name}`,
         start: { xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg },
         world: { drive: tank ? 'tank' : 'holonomic' },
+        plannedS: plan.trajectory.durationS(),
+        end: { xIn: last.xIn, yIn: last.yIn, headingDeg: last.headingDeg },
         *run(robot) {
           robot.odometry.setPose(this.start);
           // planned and followed with the same models, as the robot plans with its TUNE.CFG's
@@ -1111,11 +1182,11 @@
     ctx.segmented($('path-models-seg'), (value) => {
       state.modelsSource = value;
       if (value === 'tune' && !ctx.tuneModels()) {
-        flash('No TUNE.CFG with axis models is open: open one in the Tune tab. Planning with the Robot tab\'s models.');
+        logStatus('No TUNE.CFG with axis models is open: open one below. Planning with the Robot tab\'s models.', true);
       }
       if (value === 'log' && !loggedModels()) {
-        flash('No log with the robot\'s axis models is open: open an SL*.CSV below, or in the Tune tab. ' +
-          'Planning with the Robot tab\'s models.');
+        logStatus('No log with the robot\'s axis models is open: open an SL*.CSV below. Planning with the Robot tab\'s models.',
+          true);
       }
       changed();
     });
@@ -1224,6 +1295,7 @@
   return {
     SECTION_COLORS,
     ACTIONS,
+    DIRECTIONS,
     emptyDoc,
     fromSections,
     toSections,

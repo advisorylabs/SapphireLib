@@ -18,6 +18,7 @@
 #include "robot/autocycle.hpp"
 #include "robot/config.hpp"
 #include "robot/devices.hpp"
+#include "robot/half_turn.hpp"
 #include "robot/leds.hpp"
 #include "robot/macros.hpp"
 #include "robot/screen.hpp"
@@ -153,8 +154,10 @@ void shortcuts(Controller& controller) {
     autocycle::cancel();
 
     // Nothing calls macros::update() until the routine returns, and the
-    // lift would otherwise keep its last command the whole time.
+    // lift would otherwise keep its last command the whole time, and a held
+    // Y's nonstop turn would never see Y let go.
     macros::stop();
+    halfturn::stop();
     runSelectedAuton();
 }
 

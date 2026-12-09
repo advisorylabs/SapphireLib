@@ -98,7 +98,7 @@ constexpr std::int32_t kPieceDetectMm = 125;
 // latency (15ms) and piston (60ms). TODO: measure kGrabMm, then tune
 // kClawLeadMs at speed.
 constexpr std::int32_t kGrabMm = 27;
-constexpr double kClawLeadMs = 112.0;
+constexpr double kClawLeadMs = 125.0;
 // Never fires on a reading further out than this, however fast the robot
 // goes, so driving at a wall or a goal with the claw open doesn't close it
 // half a field away. 250mm covers kGrabMm plus the lead at full speed.
@@ -281,19 +281,19 @@ constexpr std::uint32_t kLiftTestDwellMs = 500;
 // score dips kScoreExtraDipDeg past halfway to the level below, however big
 // that gap is. Names are shown on the controller; 8 characters max.
 //
-// Only ALLIANCE is scored on at L1. MEDIUM's and CENTER's lowest scoring
-// level is L2, so their entry 1 is their L2 (the third number below), and the
-// controller shows it as L2, entry 2 as L3, and so on.
+// Every goal's entry 1 is its L1, entry 2 its L2, and so on. A table that
+// starts higher (firstLevelNumber 2: entry 1 is L2) is how a goal without an
+// L1 would be written.
 //
 // All measured on the motor encoders. To measure one again: the controller's
 // third line shows the lift's live reading (then its current target), so run
 // the lift to each height in debug mode and copy the number. Switching goals
-// keeps the L number, so from ALLIANCE's L1 the lift goes to the others' L2,
-// and from a level higher than the new goal has, to its top one.
+// keeps the L number, and from a level higher than the new goal has goes to
+// its top one. Re-measured 2026-12-04; tools/sim/js/macros.js holds a copy.
 PresetLadder ladder({
-    {"ALLIANCE", {0, 225, 370, 635, 910, 1170, 1430}},
-    {"MEDIUM", {0, 425, 705, 975, 1245, 1520}, /*firstLevelNumber=*/2},
-    {"CENTER", {0, 630, 915, 1170, 1450}, /*firstLevelNumber=*/2},
+    {"ALLIANCE", {0, 150, 282, 540, 730, 940, 1105}},
+    {"MEDIUM", {0, 280, 360, 560, 775, 990}},
+    {"CENTER", {0, 330, 480, 680, 890, 1095}},
 });
 constexpr int kBottomLevel = 0; // on the bottom switch, where autoClaw picks up pins
 

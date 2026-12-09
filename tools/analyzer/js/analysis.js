@@ -74,6 +74,8 @@
     { bit: 8, short: 'too spread out', long: 'the particles disagreed (spread over maxCorrectionSpreadIn)' },
     { bit: 16, short: 'too few agree', long: 'too few sensors agreed with the map' },
     { bit: 32, short: 'refused', long: 'a setPose() landed mid-update' },
+    { bit: 128, short: 'jumped too far', long: 'the correction moved further from the last one taken than '
+      + 'maxCorrectionJumpIn plus correctionJumpPerIn of the travel since' },
   ];
 
   /** The reasons in a blockedBy value, most telling first. */
@@ -108,6 +110,8 @@
       maxCorrectionSpreadIn: num('mcl.maxCorrectionSpreadIn', 3),
       minAgreeingSensors: num('mcl.minAgreeingSensors', 2),
       maxCorrectionRateInPerS: num('mcl.maxCorrectionRateInPerS', 4),
+      maxCorrectionJumpIn: num('mcl.maxCorrectionJumpIn', 0),
+      correctionJumpPerIn: num('mcl.correctionJumpPerIn', 0),
       particles: num('mcl.filter.particleCount', 300),
       periodMs: num('mcl.periodMs', 50),
     };

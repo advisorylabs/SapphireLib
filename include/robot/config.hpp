@@ -78,11 +78,16 @@ constexpr char kLiftBottomSwitch = 'H';
 // Sees a pin in the claw: autoClaw closes on it at the bottom, and the Branch
 // autons pick their branch by it.
 // TODO: not plugged in yet (2026-11-28); set the port when it is.
-constexpr std::uint8_t kClawDistance = 15;
+constexpr std::uint8_t kClawDistance = 14;
 // The claw's piston, on a 3-wire port (not a smart port). R1 opens and closes
 // the claw, a score opens it, and autoClaw closes it.
-// TODO: not plugged in yet (2026-11-28); set the port when it is.
-constexpr char kClawPiston = 'B';
+// On A since 2026-12-04.
+constexpr char kClawPiston = 'A';
+
+// --- Y's half turn (half_turn.hpp) ---
+// The motor Y turns half a turn at a time. Its sign sets the way it turns: if
+// Y turns it the wrong way, negate it.
+constexpr std::int8_t kHalfTurnMotor = 4;
 
 // --- Localization distance sensors (devices.cpp) ---
 // One per side, for Monte Carlo localization. The team calls them by
@@ -102,7 +107,30 @@ namespace robot {
 // comes back once every drive stick is under it again. The percent is of
 // the power the stick asks for, after the joystick curve, so it's what the
 // motors would get. 100 never cuts.
-constexpr double kPracticeMaxThrottlePct = 80.0;
+constexpr double kPracticeMaxThrottlePct = 60.0;
+
+// --- Y's half turn (half_turn.hpp, on ports::kHalfTurnMotor) ---
+// How long Y has to be held before the motor turns nonstop, in milliseconds.
+// A press let go sooner is one half turn. 300 is L1 and L2's repeat delay.
+constexpr std::uint32_t kHalfTurnHoldDelayMs = 0;
+// How far one press turns it, in degrees of the motor's shaft. For half a
+// turn of something geared off the motor, multiply by the gear ratio: 360 for
+// a 2:1 reduction.
+constexpr double kHalfTurnStepDeg = 90;
+// How close to the end of a half turn the motor has to be, in degrees, before
+// Y takes another press; presses until then are ignored. Too tight, and a
+// loaded motor that settles short of its end never takes another one; too
+// loose, and a press near the end starts the next half turn early.
+constexpr double kHalfTurnDoneDeg = 10.0;
+// The motor's cartridge, by its free speed in rpm: 100 red, 200 green, 600
+// blue. The motor counts its degrees by it, so the wrong one turns it the
+// wrong amount (a blue cartridge set as green turns three times too far).
+// TODO: check which cartridge is in the port 4 motor.
+constexpr int kHalfTurnCartridgeRpm = 200;
+// Speeds, in rpm of the motor's shaft, at most kHalfTurnCartridgeRpm: a half
+// turn (and the end of a nonstop turn), and the nonstop turn while Y is held.
+constexpr std::int32_t kHalfTurnRpm = 400;
+constexpr std::int32_t kHalfTurnSpinRpm = 400;
 
 // --- Drivetrain and odometry geometry ---
 // All six drive wheels: omnis on the four corners, traction wheels on the

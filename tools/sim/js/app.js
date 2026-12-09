@@ -4,7 +4,7 @@
  * The page: the frame loop (real time × speed, in 10ms simulation ticks),
  * keyboard driving, the controls in each tab, the help card, and the
  * readouts. The simulation itself is sim.js; this only drives it and shows
- * it.
+ * it. The path planner is its own page (planner.html, planner.js).
  *
  * Browser only: window.SIM.app.
  *
@@ -22,7 +22,7 @@
   const F = SIM.field;
   const M = root.SA.model;
   const TF = root.SA.tunefile;
-  const { ROUTINES, TANK_TOUR } = SIM.routines;
+  const { ROUTINES } = SIM.routines;
 
   const kTickMs = S.kTickMs;
   const kMaxTicksPerFrame = 400;
@@ -38,8 +38,6 @@
   let kidnapArmed = false;
   let draggingDefender = false;
   let selectedRoutine = ROUTINES[0];
-  // the Paths tab (pathview.js), which takes over the field while it's open
-  let pathview = null;
   const keys = new Set();
 
   // what the field draws; the toggles in the Show tab
@@ -90,7 +88,6 @@
     buildRobot();
     buildMcl();
     buildTune();
-    buildPaths();
     buildLegend();
     buildHelp();
     bindField();
@@ -114,7 +111,6 @@
       if (!button) return;
       for (const b of tabs.querySelectorAll('button')) b.setAttribute('aria-selected', String(b === button));
       for (const body of document.querySelectorAll('.tab-body')) body.hidden = body.dataset.body !== button.dataset.tab;
-      if (pathview) pathview.setActive(button.dataset.tab === 'paths');
     });
   }
 
@@ -433,8 +429,6 @@
           // the running chassis too: PlantSim reads its model every step
           const m = options.world.models[axis];
           sim.world.plants[axis].model = M.mechanismModel(M.feedforward(m.kS, m.kV, m.kA));
-          // and the Paths tab's plan, which uses these unless it's planning with a TUNE.CFG's
-          if (pathview) pathview.modelsChanged();
         });
         grid.append(input);
       }
@@ -473,6 +467,8 @@
     ['maxCorrectionSpreadIn', 'Correct only below spread', 0.5, 10, 0.5, 'in', ''],
     ['minAgreeingSensors', 'Correct only with agreeing sensors', 1, 4, 1, '', ''],
     ['maxCorrectionRateInPerS', 'Correction speed', 0, 20, 0.5, 'in/s', '0 jumps; the PIDs see it as a spike'],
+    ['maxCorrectionJumpIn', 'Largest correction jump', 0, 30, 0.5, 'in', 'Plus the growth below per inch driven; 0 is no cap'],
+    ['correctionJumpPerIn', 'Jump cap growth per inch', 0, 0.2, 0.005, '', 'For drift while nothing corrects'],
   ];
 
   const MCL_CHECKS = [
@@ -619,31 +615,10 @@
       setPlaying: (value) => setPlaying(value),
       applyWorld,
       saveText,
-      // the robot's logs, opened for calibrating: the Paths tab's "Logged models" too
-      logsOpened: (logs) => { if (pathview) pathview.useLogs(logs); },
+      logsOpened: () => {},
     });
     // the chart sizes itself when the tab is first shown
     $('tabs').addEventListener('click', () => requestAnimationFrame(() => SIM.tuneview.drawHistory()));
-  }
-
-  // --- Paths tab -------------------------------------------------------------------------------
-
-  function buildPaths() {
-    pathview = SIM.pathview.build({
-      $, el, fmt, segmented, setSegment,
-      slt: root.SA.slt,
-      options,
-      renderer,
-      // the robot's a tank: a chain it drives facing along (TOUR_CHAIN would loop at its end)
-      defaultChain: TANK_TOUR,
-      tuneModels: () => SIM.tuneview.profileModels(),
-      runPath: (routine) => {
-        sim.runRoutine(routine);
-        setSegment($('drive-seg'), sim.world.isTank() ? 'tank' : 'holonomic');
-        $('routine-result').hidden = true;
-        if (!playing) setPlaying(true);
-      },
-    });
   }
 
   /** The world's errors from a calibration (Tune tab), and a fresh run in it. */
@@ -652,7 +627,6 @@
     Object.assign(options.world, rest);
     if (models) options.world.models = JSON.parse(JSON.stringify(models));
     syncSliders();
-    if (pathview) pathview.modelsChanged();
     runRoutine(selectedRoutine);
   }
 
@@ -693,18 +667,8 @@
       const p = renderer.toField(px, py);
       return Math.abs(p.xIn - d.xIn) <= d.sizeIn / 2 && Math.abs(p.yIn - d.yIn) <= d.sizeIn / 2;
     };
-    // the Paths tab edits its path on the field instead of the defender
-    let editingPath = false;
-    canvas.addEventListener('contextmenu', (event) => {
-      if (pathview && pathview.isActive()) event.preventDefault();
-    });
     canvas.addEventListener('pointerdown', (event) => {
       const [px, py] = at(event);
-      if (!kidnapArmed && pathview && pathview.isActive()) {
-        editingPath = pathview.pointerDown(px, py, event);
-        if (editingPath) canvas.setPointerCapture(event.pointerId);
-        return;
-      }
       if (kidnapArmed) {
         const p = renderer.toField(px, py);
         sim.world.kidnap(p.xIn, p.yIn);
@@ -723,10 +687,6 @@
     canvas.addEventListener('pointermove', (event) => {
       const [px, py] = at(event);
       view.hover = renderer.toField(px, py);
-      if (pathview && pathview.isActive() && !kidnapArmed) {
-        canvas.style.cursor = pathview.pointerMove(px, py, event);
-        return;
-      }
       if (draggingDefender) {
         const p = renderer.toField(px, py);
         const d = options.world.defender;
@@ -743,10 +703,6 @@
     const end = () => {
       draggingDefender = false;
       canvas.classList.remove('dragging');
-      if (editingPath) {
-        editingPath = false;
-        pathview.pointerUp();
-      }
     };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
@@ -769,10 +725,6 @@
       }
       if (key === 'escape') {
         toggleHelp(false);
-        return;
-      }
-      if ((key === 'delete' || key === 'backspace') && pathview && pathview.isActive()) {
-        if (pathview.deleteSelected()) event.preventDefault();
         return;
       }
       if (['w', 'a', 's', 'd', 'q', 'e', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'shift'].includes(key)) {
@@ -814,7 +766,6 @@
       }
       if (ticks === kMaxTicksPerFrame) accumulatorMs = 0;
     }
-    view.pathEditor = pathview && pathview.isActive() ? pathview.editorView() : null;
     renderer.draw(sim, view);
     if (nowMs - lastDomMs > 120) {
       updateDom();
@@ -866,7 +817,6 @@
     } else {
       box.title = '';
     }
-    if (pathview) pathview.showRunResult(box.textContent);
   }
 
   // --- readouts ---------------------------------------------------------------------------
@@ -888,6 +838,7 @@
     if (b & B.noReadings) return 'no readings';
     if (b & B.tooSpread) return `spread over ${fmt(c.maxCorrectionSpreadIn, 1)} in`;
     if (b & B.tooFewAgree) return `${loc.status.sensorsAgreeing} agree, needs ${c.minAgreeingSensors}`;
+    if (b & B.tooBigJump) return `jump over ${fmt(c.maxCorrectionJumpIn, 1)} in + ${fmt(100 * c.correctionJumpPerIn, 0)}%`;
     if (b & B.refused) return 'setPose() mid-update';
     return 'holding';
   }

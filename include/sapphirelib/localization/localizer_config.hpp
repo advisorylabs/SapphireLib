@@ -109,6 +109,24 @@ struct LocalizerConfig {
      * default; 0 always moves at maxCorrectionRateInPerS
      */
     double correctionTimeS = 0.25;
+
+    /**
+     * the furthest a correction may move from the last one taken, in inches, plus
+     * correctionJumpPerIn of every inch odometry has driven since: a correction past that is
+     * refused (LocalizationStatus::kTooBigJump), and odometry keeps the one it had. Drift builds
+     * up a little at a time and every update takes it out, so only a sudden jump is refused. Off
+     * the field (SL000121-136) the localizer matched room walls to field walls and jumped 8 to 28in
+     * after 63 to 116in of driving; 6in plus 2% refuses all ten. A real error over the cap (a shove
+     * the tracking wheels didn't feel) waits for the cap to grow: 50in of driving per inch over.
+     * 6 by default; 0 turns the cap off
+     */
+    double maxCorrectionJumpIn = 6.0;
+
+    /**
+     * how much maxCorrectionJumpIn grows per inch odometry drives with no correction taken, for
+     * the drift that builds up meanwhile. 0.02 by default (2%)
+     */
+    double correctionJumpPerIn = 0.02;
 };
 
 /**
@@ -120,6 +138,17 @@ struct LocalizerConfig {
  * else remainingIn / correctionTimeS held between the two
  */
 double correctionRateInPerS(const LocalizerConfig& config, double remainingIn);
+
+/**
+ * @brief The furthest a correction may move from the last one taken (LocalizerConfig::
+ * maxCorrectionJumpIn)
+ *
+ * @param config maxCorrectionJumpIn and correctionJumpPerIn
+ * @param travelIn how far odometry has driven since the last correction taken, in inches
+ * @return double the cap, in inches: maxCorrectionJumpIn + correctionJumpPerIn * travelIn, or
+ * infinity with maxCorrectionJumpIn 0 (no cap)
+ */
+double correctionJumpLimitIn(const LocalizerConfig& config, double travelIn);
 
 /**
  * @brief One LocalizerConfig field, by name

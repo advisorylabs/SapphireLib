@@ -23,13 +23,14 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Host tests: `g++ -std=c++20 -Wall -pthread -Iinclude tests/<m>/<x>_test.cpp src/sapphirelib/<m>/<x>.cpp`
   plus the extras listed per test in `.github/workflows/build.yml` (which runs everything).
 - `node --test tools/sim/test/*.test.js` and `tools/analyzer/test/*.test.js` (the glob matters);
-  `python tools/telemetry/slt_read.py --selftest` (and `motion_digest.py --selftest`);
+  `python tools/telemetry/slt_read.py --selftest` (and `motion_digest.py`, `size_digest.py`);
   `python tools/telemetry/check_sd_access.py`.
 - CI checks clang-format with Ubuntu's older version; locally format only your lines
   (`clang-format -i --lines=a:b`).
 - Browser pane: serve `tools/` (`.claude/launch.json` "sapphire-sim", port 8765; "sapphire-sim-alt",
-  8781, when another session holds 8765), open `/sim/index.html`; file:// breaks the pages and
-  requestAnimationFrame never fires there.
+  8781, when another session holds 8765), open `/sim/index.html` (the MCL sim) or
+  `/sim/planner.html` (the path planner, split out 2026-12-06); file:// breaks the pages and
+  requestAnimationFrame never fires there. `tools/sim/build.js` bundles both.
 - core.autocrlf=true: never `git stash` to inspect HEAD (it rewrites files CRLF), use
   `git show HEAD:path`. Write Python edit scripts to a file rather than heredocs (escaping).
 
@@ -37,11 +38,17 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Tank since 2026-11-21: six 2.75in wheels (omni corners, traction middle), 4 blue motors,
   600:450 to the wheels (~65 in/s free), vertical and horizontal tracking wheels, IMU, distance
   sensors for MCL. Ports are config.hpp's (team list 2026-11-28; vertical wheel and lift signs
-  unchecked). Claw piston and claw distance sensor not plugged in yet. Side toggles, their
-  opticals, the alliance picker and the AI Vision sensor were removed 2026-11-28 (in git history).
+  unchecked). Claw piston on A since 2026-12-04. Lift heights re-measured 2026-12-04: every goal
+  starts at L1 (setLiftLevel() takes the L number; sim/js/macros.js copies the table). Side
+  toggles, their opticals, the alliance picker and the AI Vision sensor were removed 2026-11-28
+  (in git history).
 - Axis models and the drive/turn/tracking PIDs are the tank's Auto-Tune (2026-11-28);
   minTurnVolts 2.5 checked (creeps 65-70 deg/s, no stall or overshoot), minForwardVolts 1.5
   unchecked. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
+- Y (half_turn.cpp, 2026-11-28): port 4's motor 180 deg per press, nonstop once held
+  kHalfTurnHoldDelayMs, finishing its half turn on release; presses before a half turn ends
+  (kHalfTurnDoneDeg) are ignored, so nothing queues. Driver only, not in the sim; its
+  cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).
 - TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. The analyzer's
   tunefile.js ROBOT_SCHEMA is tune.cpp's schema() (its test reads tune.cpp).
@@ -73,10 +80,21 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   or object read by one sensor is matched to a field wall or goal elsewhere (the sensor-reset
   recovery jumps there), a sensor on a real wall "agrees", and the gate passes it. SL000135 had
   two sensors on one axis agree (room width = a wall-to-goal gap), so per-axis counts won't fix
-  it. Every false jump was >=8in after 63-90in of driving, ~1.3-5x a budget of 2in + 5% of travel
-  since the last accepted correction. Next: that budget on the correction's change, judged on
-  the sim suite (the 7in bump is the risk). The on-field logs (SL021-070) jump too, so they
-  can't size it alone.
+  it. The on-field logs (SL021-070) jump too.
+- Correction cap (2026-12-06, sim and log replay only): LocalizerConfig::maxCorrectionJumpIn 6 +
+  correctionJumpPerIn 2% of raw travel since the last correction taken (user chose 6, worried 2
+  would refuse real drift; drift comes out a little every update). Replayed on SL121-136 it
+  refuses all 10 false jumps (8.2-27.9in; 5% lets SL127's 8.2 through). Sim, 10 seeds, both
+  drives: clean/worn/noisy/crowded/tank trajectory unchanged; an unseen 7in bump takes ~4s instead
+  of 0.5s, 10in isn't fixed in 6s. Off from relocalizeGlobally() to its first correction.
+- Object size (pros::Distance::get_object_size(), 0-400; ~constant with range for a wall, shrinks
+  for a Pin) is logged in "mcl.size" with raw mm and confidence; `size_digest.py SL*.CSV` sums it
+  by range and map fit. Measured 2026-12-06 (SL139-153, one field wall, front sensor; which log is
+  which inferred, not confirmed): field wall 57-96 (96 at 14in, 58-71 slanted 30-45 deg), nothing
+  or conf 6 / size -1 past ~45in slanted or ~57in square; goal+Pin and Cup+Pin at ~21-27in 32-39;
+  a lone Pin not seen; what looks like room walls 106-138 at 36-67in (left sensor). Past 200mm,
+  minConfidence 20 dropped 27% of the 45-100 readings but 0.1% of the >100 ones: it keeps room
+  walls and drops distant field wall. Proposed gate: keep 45-100 (upper only past ~20in), -1 kept.
 
 ## Tank trajectories (2026-11-27, sim; the Trajectory Example ran on the robot 2026-11-28)
 - motion/tank_path.cpp (quintic Hermite, heading = tangent, curvature 0 at stops),
@@ -86,9 +104,10 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   heading + turnPID). TrajectorySection::direction: a run between stops leads with one end;
   automatic backs up when the run's first point is behind.
 - Defaults from the sim: RAMSETE b = 20/m^2 (WPILib's 2 left 2.5in), LTV lateral 2.46in, velocity
-  kP 0.1 V/(in/s) and 0.01 V/(deg/s). Not in TUNE.CFG; no Paths-tab UI for direction.
-- strafe() stays holonomic only. Sim: "Tank trajectory tour" routine; the Paths tab plans for the
-  Robot tab's chassis.
+  kP 0.1 V/(in/s) and 0.01 V/(deg/s). Not in TUNE.CFG. The planner's Sections tab sets direction
+  (Leads with Auto/Front/Back, tank only; Reverse flips it).
+- strafe() stays holonomic only. Sim: "Tank trajectory tour" routine; planner.html plans for its
+  Robot tab's chassis and models (or a dropped TUNE.CFG or SL*.CSV's).
 
 ## MCL for the tank (2026-11-28, sim only, untested on the robot)
 - The tank's real problem was heading, not turning: it reads walls at a slant, where an IMU heading

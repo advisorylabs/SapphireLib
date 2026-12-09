@@ -85,6 +85,8 @@
     { key: 'maxCorrectionRateInPerS', min: 0, max: 1000, whole: false, default: 18 },
     { key: 'minCorrectionRateInPerS', min: 0, max: 1000, whole: false, default: 4 },
     { key: 'correctionTimeS', min: 0, max: 10, whole: false, default: 0.25 },
+    { key: 'maxCorrectionJumpIn', min: 0, max: 200, whole: false, default: 6 },
+    { key: 'correctionJumpPerIn', min: 0, max: 1, whole: false, default: 0.02 },
   ];
 
   /** The localizer's update period: not a LocalizerConfig field, so the robot names it itself (tune.cpp). */

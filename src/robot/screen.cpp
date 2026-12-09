@@ -235,6 +235,7 @@ void buildScreen() {
                                ports::kLiftMotors[i], DeviceKind::motor));
     }
     checks.push_back(check("Pin distance sensor", ports::kClawDistance, DeviceKind::distance));
+    checks.push_back(check("Half-turn motor (Y)", ports::kHalfTurnMotor, DeviceKind::motor));
     checks.push_back(check("North distance sensor", ports::kDistanceFront, DeviceKind::distance));
     checks.push_back(check("East distance sensor", ports::kDistanceRight, DeviceKind::distance));
     checks.push_back(check("South distance sensor", ports::kDistanceBack, DeviceKind::distance));

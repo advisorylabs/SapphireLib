@@ -8,7 +8,7 @@
   SapphireLib localization simulator. Open this file in a browser: no install,
   no server, works offline. It runs the robot's own odometry, Monte Carlo
   localization, motions and Auto-Tune gain design (ported from the library)
-  against a simulated field.
+  against a simulated field. The path planner is planner.html.
   Team 96671H: Hitmen
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -35,6 +35,7 @@
       </select>
     </label>
     <span class="clock num" id="clock" title="Simulated time">0.0s</span>
+    <a class="btn" href="planner.html" title="Draw trajectories, plan them, copy them out as C++">Path planner</a>
     <button class="icon-btn" id="help-btn" type="button" aria-label="Controls and units" aria-expanded="false" title="Controls and units (?)">?</button>
     <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch light or dark theme" title="Theme">◐</button>
   </div>
@@ -58,7 +59,6 @@
     <dl>
       <dt>Drag</dt><dd>the defender</dd>
       <dt>Click</dt><dd>where to put the robot, after <em>Pick up</em></dd>
-      <dt>Paths tab</dt><dd>click to add a point, drag to move, right-click or <kbd>Del</kbd> to remove; select one to have the claw open or close there</dd>
       <dt>Hover</dt><dd>where the cursor is, in inches, and what's there (bottom right)</dd>
       <dt>Follow</dt><dd>×4, ×12 zoom on the robot, with a scale bar</dd>
     </dl>
@@ -100,7 +100,6 @@
   <aside class="controls">
     <nav class="tabs" id="tabs" role="tablist" aria-label="Controls">
       <button role="tab" data-tab="drive" aria-selected="true">Drive</button>
-      <button role="tab" data-tab="paths">Paths</button>
       <button role="tab" data-tab="show">Show</button>
       <button role="tab" data-tab="events">Events</button>
       <button role="tab" data-tab="robot">Robot</button>
@@ -147,79 +146,6 @@
           <button type="button" data-value="hand" aria-pressed="false" title="src/robot/devices.cpp">Hand-set</button>
         </div>
         <div class="gains num" id="gains-readout"></div>
-      </section>
-    </div>
-
-    <!-- Paths -->
-    <div class="tab-body" data-body="paths" hidden>
-      <section class="panel">
-        <header><h3>Trajectory</h3><span class="hint">click the field to add points, drag to move, right-click to remove</span></header>
-        <div class="row wrap">
-          <select class="select grow" id="path-select" aria-label="Path"></select>
-          <button class="btn" id="path-new-btn" type="button">New</button>
-          <button class="btn" id="path-delete-btn" type="button">Delete</button>
-        </div>
-        <div class="row">
-          <label class="inline grow">Name <input class="text-input grow" id="path-name" type="text" spellcheck="false"></label>
-        </div>
-        <div class="row">
-          <label class="inline" title="The chassis's footprint, for the check against the Goals, Loaders and walls (and the simulated robot). Starting size is at most 18 × 18">Robot
-            <input class="num-input" id="path-robot-width" type="number" min="6" max="24" step="0.5" aria-label="Robot width, inches"> ×
-            <input class="num-input" id="path-robot-length" type="number" min="6" max="24" step="0.5" aria-label="Robot length, inches"> in
-            <span class="hint">across × front to back</span></label>
-        </div>
-        <div class="row wrap">
-          <button class="btn primary" id="path-run-btn" type="button" title="Put the robot at the first point and followTrajectory()">Run</button>
-          <button class="btn" id="path-reverse-btn" type="button" title="The same chain driven backward">Reverse</button>
-          <button class="btn" id="path-rotate-btn" type="button"
-            title="The same routine for the other alliance: every point turned half a turn about the middle. The field turns into itself, red for blue">Other alliance</button>
-          <button class="btn" id="path-mirror-btn" type="button"
-            title="The same routine from your alliance's other Quadrant: mirrored across the y = x diagonal. The Goals, tape, Toggles and wall Pins land on their twins; the Loaders don't (they're on the side walls only)">Other quadrant</button>
-        </div>
-        <p class="result" id="path-status" hidden></p>
-        <p class="result" id="path-field" hidden></p>
-        <p class="result" id="path-run-result" hidden></p>
-      </section>
-      <section class="panel">
-        <header><h3>Points</h3><span class="hint">drag a point's handle to set where it faces (Shift: 15°)</span></header>
-        <div class="table-wrap"><table class="data-table path-table" id="path-points"></table></div>
-        <div class="point-actions" id="path-point-actions"></div>
-      </section>
-      <section class="panel">
-        <header><h3>Sections</h3><span class="hint">0 is no cap: the voltage budget limits it</span></header>
-        <div class="path-sections" id="path-sections"></div>
-      </section>
-      <section class="panel">
-        <header><h3>Plan</h3><span class="hint" id="path-models-hint"></span></header>
-        <div class="segments" id="path-models-seg" role="group" aria-label="Plan with"
-          title="The robot plans with the models in its TUNE.CFG (or setAxisModels()), and logs them in every SL*.CSV">
-          <button type="button" data-value="robot" aria-pressed="true">Robot tab's models</button>
-          <button type="button" data-value="tune" aria-pressed="false">Open TUNE.CFG's</button>
-          <button type="button" data-value="log" aria-pressed="false">Logged models</button>
-        </div>
-        <div class="drop" id="path-log-drop">
-          <button class="btn" id="path-log-btn" type="button" title="The axis models the robot ran, from its log's model.* lines">Open log…</button>
-          <span class="hint">or drop the robot's SL*.CSV here, for the models it ran</span>
-          <input type="file" id="path-log-files" multiple accept=".csv,.CSV" hidden>
-        </div>
-        <p class="result" id="path-log-status" hidden></p>
-        <div class="gains num" id="path-summary"></div>
-        <canvas class="path-chart" id="path-chart" aria-label="Planned speed and the worst wheel's volts over time"></canvas>
-      </section>
-      <section class="panel">
-        <header><h3>C++</h3><span class="hint">for src/robot/autons.cpp</span></header>
-        <pre class="code" id="path-code"></pre>
-        <div class="row wrap">
-          <button class="btn primary" id="path-copy-btn" type="button">Copy C++</button>
-          <button class="btn" id="path-paste-btn" type="button" title="Read a path Copy C++ wrote, to keep editing it">Paste C++…</button>
-        </div>
-        <textarea class="code paste" id="path-paste" hidden rows="8" spellcheck="false"
-          placeholder="Paste a std::vector&lt;TrajectorySection&gt; that Copy C++ wrote, then Read"></textarea>
-        <div class="row" id="path-paste-row" hidden>
-          <button class="btn primary" id="path-read-btn" type="button">Read</button>
-          <button class="btn" id="path-paste-cancel" type="button">Cancel</button>
-        </div>
-        <p class="result" id="path-code-status" hidden></p>
       </section>
     </div>
 
@@ -387,7 +313,6 @@
 <script src="js/tuner.js"></script>
 <script src="js/render.js"></script>
 <script src="js/tuneview.js"></script>
-<script src="js/pathview.js"></script>
 <script src="js/app.js"></script>
 <script>SIM.app.start();</script>
 </body>

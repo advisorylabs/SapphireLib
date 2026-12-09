@@ -30,9 +30,8 @@
  *              (leds.hpp). A score above the bottom also sets the lift's
  *              memory (see Lift memory).
  *   L1         Up a level, or straight to the lift's memory if it's higher
- *              (see Lift memory). Hold to keep stepping up. Only ALLIANCE has
- *              an L1: on MEDIUM and CENTER, the first level up from the
- *              bottom is L2.
+ *              (see Lift memory). Hold to keep stepping up. Every goal's
+ *              first level up from the bottom is its L1.
  *   L2         Down a level, all the way to the bottom. Hold to keep stepping
  *              down. While a score waits for the robot to back off, L2 lowers
  *              the lift to the bottom now instead.
@@ -50,9 +49,9 @@
  *              has already acted on its own.
  *   RIGHT      Cycle goal (ALLIANCE, MEDIUM, CENTER), each with its own
  *              level heights and level count. The lift keeps its level (its
- *              L number), moving to the new goal's height for it: from
- *              ALLIANCE's L1 to the others' L2, and from a level higher than
- *              the new goal has to its top one. Forgets the lift's memory.
+ *              L number), moving to the new goal's height for it, and from
+ *              a level higher than the new goal has to its top one. Forgets
+ *              the lift's memory.
  *              The LEDs show the new goal's color for a second (leds.hpp).
  *   LEFT       Cycle the controller's bottom line: lift position and target,
  *              the claw's sensor (CLAW: its reading, and how fast the robot
@@ -303,11 +302,11 @@ bool autoClaw();
 enum class Goal : std::uint8_t { alliance, medium, center };
 
 /// Sends the lift to a goal's level. Levels go by the numbers the controller
-/// shows: 0 is the bottom, then ALLIANCE's L1 to L6, MEDIUM's L2 to L6 and
-/// CENTER's L2 to L5 (neither has an L1). A level the goal doesn't have goes
-/// to the nearest one it does, L1 on MEDIUM to its L2 and L9 to any goal's
-/// top, with a warning on the terminal. Driver control carries on from this
-/// goal and level, as if R1, L1, L2 and RIGHT had picked them. At the
+/// shows: 0 is the bottom, then ALLIANCE's L1 to L6, MEDIUM's L1 to L5 and
+/// CENTER's L1 to L5. A level the goal doesn't have goes to the nearest one
+/// it does, L9 to any goal's top, with a warning on the terminal. Driver
+/// control carries on from this goal and level, as if R1, L1, L2 and RIGHT
+/// had picked them. At the
 /// bottom, the lift goes all the way down whether the claw is closed or not
 /// (driver control then lifts it to 75 degrees if it is, see Bottom lift).
 /// Sending it up shows the LEDs' LiftGauge for a second (leds.hpp), as L1

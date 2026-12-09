@@ -53,6 +53,11 @@ struct LocalizationStatus {
      * skipped. Comes with kNoReadings
      */
     static constexpr std::uint32_t kSpinning = 1u << 6;
+    /**
+     * blockedBy flag: the correction moved too far from the last one taken
+     * (LocalizerConfig::maxCorrectionJumpIn)
+     */
+    static constexpr std::uint32_t kTooBigJump = 1u << 7;
 
     /** the particles' weighted mean, with odometry's heading */
     odom::Pose estimate;
@@ -114,6 +119,19 @@ struct BeamSample {
      * says the latency is set wrong
      */
     double closingSpeedInPerS = 0.0;
+
+    /** what the sensor read, before any filtering: pros::Distance::get_distance(), in mm */
+    std::int32_t rawMm = 0;
+
+    /** pros::Distance::get_confidence(), 0 to 63. Means something only past 200mm */
+    std::int32_t confidence = 0;
+
+    /**
+     * pros::Distance::get_object_size(), 0 to 400: about the same at any range for something that
+     * fills the beam (a wall), less the further off something narrower than the beam is (a Pin).
+     * An 18 x 30in grey card reads about 75. -1 when the sensor can't tell
+     */
+    std::int32_t objectSize = 0;
 };
 
 /**
@@ -271,7 +289,8 @@ public:
      * from scratch. Safe to call from any task
      *
      * For when odometry's pose is no use at all. Needs the robot to move around with clear views
-     * of the walls before it converges
+     * of the walls before it converges. LocalizerConfig::maxCorrectionJumpIn waits for the first
+     * correction after it
      */
     void relocalizeGlobally();
 
@@ -416,6 +435,11 @@ private:
     std::uint32_t lastResetCount_ = 0;
     odom::Pose lastRawPose_;
     std::uint32_t lastUpdateMs_ = 0;
+    // how far raw odometry has driven since the last correction taken, for maxCorrectionJumpIn
+    double travelSinceCorrectionIn_ = 0.0;
+    // whether maxCorrectionJumpIn applies: not from relocalizeGlobally() to the first correction
+    // taken after it, since that one is wherever the robot turned out to be
+    bool jumpCapped_ = true;
 
     std::atomic<bool> correctionEnabled_;
     std::atomic<bool> relocalizeRequested_{false};

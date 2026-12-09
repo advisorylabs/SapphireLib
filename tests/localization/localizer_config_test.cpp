@@ -97,10 +97,24 @@ void testCorrectionRate() {
     assert(ParticleFilterConfig{}.wheelScale.spread == 0.0);
 }
 
+void testCorrectionJumpLimit() {
+    // tools/sim/test/mcl.test.js checks the same
+    const LocalizerConfig config;
+    assert(std::fabs(correctionJumpLimitIn(config, 0.0) - 6.0) < 1e-12);
+    assert(std::fabs(correctionJumpLimitIn(config, 100.0) - 8.0) < 1e-12);
+    assert(std::fabs(correctionJumpLimitIn(config, -5.0) - 6.0) < 1e-12);
+    // SL000127's 8.2in jump, 87in after the last correction: refused
+    assert(8.2 > correctionJumpLimitIn(config, 87.0));
+    LocalizerConfig off;
+    off.maxCorrectionJumpIn = 0.0;
+    assert(std::isinf(correctionJumpLimitIn(off, 0.0)));
+}
+
 } // namespace
 
 int main() {
     testCorrectionRate();
+    testCorrectionJumpLimit();
     testEveryKeyRoundTrips();
     testDefaultsAreInRange();
     testRefusals();

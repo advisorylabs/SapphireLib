@@ -342,6 +342,15 @@ test('correctionRateInPerS: the gap over correctionTimeS, between the floor and 
   near(L.filterConfig().wheelScale.spread, 0, 1e-12, 'a bare filter: no wheel scale');
 });
 
+test('correctionJumpLimitIn: 6in plus 2% of the travel since the last correction, none at 0 (localizer_config_test.cpp)', () => {
+  const c = R.localizerConfig();
+  near(R.correctionJumpLimitIn(c, 0), 6, 1e-12, 'standing');
+  near(R.correctionJumpLimitIn(c, 100), 8, 1e-12, '100in on');
+  near(R.correctionJumpLimitIn(c, -5), 6, 1e-12, 'no negative travel');
+  assert.ok(8.2 > R.correctionJumpLimitIn(c, 87), "SL000127's 8.2in jump, 87in on: refused");
+  assert.equal(R.correctionJumpLimitIn(Object.assign({}, c, { maxCorrectionJumpIn: 0 }), 0), Infinity);
+});
+
 test('ParticleFilter: checkSensors flags a blocked sensor', () => {
   const map = L.FieldMap.centered(140);
   const filter = new L.ParticleFilter(map, fourSensors());

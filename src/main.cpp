@@ -15,6 +15,7 @@
 #include "robot/autocycle.hpp"
 #include "robot/devices.hpp"
 #include "robot/driver.hpp"
+#include "robot/half_turn.hpp"
 #include "robot/leds.hpp"
 #include "robot/macros.hpp"
 #include "robot/screen.hpp"
@@ -75,6 +76,7 @@ void disabled() {
     // VEXos ignores motor commands while disabled anyway; this makes sure
     // nothing picks up where it left off at the next enable.
     robot::macros::stop();
+    robot::halfturn::stop();
     // Nothing's scoring or grabbing while disabled; a score cut short is
     // dropped at the next enable anyway.
     robot::leds::showIdle();
@@ -143,6 +145,9 @@ void opcontrol() {
         // ahead of the busy checks below, so they keep working during a GUI
         // routine and the auto cycle.
         robot::macros::update(controller);
+        // Y turns port 4's motor half a turn, nonstop while held (see
+        // robot/half_turn.hpp). Ahead of the busy checks too.
+        robot::halfturn::update(controller);
 
         // A starts the auto cycle, which drives the chassis itself between the
         // matchloader and a goal; A again or any drive stick ends it, and the

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace sapphirelib::localization {
 
@@ -126,6 +127,12 @@ constexpr Field kFields[] = {
     {{"correctionTimeS", 0, 10, false},
      [](const LocalizerConfig& c) { return c.correctionTimeS; },
      [](LocalizerConfig& c, double v) { c.correctionTimeS = v; }},
+    {{"maxCorrectionJumpIn", 0, 200, false},
+     [](const LocalizerConfig& c) { return c.maxCorrectionJumpIn; },
+     [](LocalizerConfig& c, double v) { c.maxCorrectionJumpIn = v; }},
+    {{"correctionJumpPerIn", 0, 1, false},
+     [](const LocalizerConfig& c) { return c.correctionJumpPerIn; },
+     [](LocalizerConfig& c, double v) { c.correctionJumpPerIn = v; }},
 };
 // clang-format on
 
@@ -156,6 +163,11 @@ double correctionRateInPerS(const LocalizerConfig& config, double remainingIn) {
     const double floor = std::min(config.minCorrectionRateInPerS, config.maxCorrectionRateInPerS);
     return std::min(std::max(remainingIn / config.correctionTimeS, floor),
                     config.maxCorrectionRateInPerS);
+}
+
+double correctionJumpLimitIn(const LocalizerConfig& config, double travelIn) {
+    if (!(config.maxCorrectionJumpIn > 0.0)) return std::numeric_limits<double>::infinity();
+    return config.maxCorrectionJumpIn + config.correctionJumpPerIn * std::max(travelIn, 0.0);
 }
 
 const LocalizerSetting* findLocalizerSetting(std::string_view key) {
