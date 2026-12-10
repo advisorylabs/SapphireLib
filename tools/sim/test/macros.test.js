@@ -63,14 +63,37 @@ test('the lift climbs to its level on its own loop, and waitForLift() says when 
   assert.equal(st.level, 3);
 });
 
-test('down at the bottom, the lift rests on its stop', () => {
+test('down at the bottom, the lift rests on its stop with the claw open, and holds a Pin off the floor shut', () => {
+  let held = null;
   const sim = run(kClear, function* (a, m) {
     m.setLiftLevel(m.Goal.alliance, 2);
     yield* m.waitForLift(1500);
+    // the preload still in the claw: macros.cpp's Bottom lift stops it at 75 degrees
     m.setLiftLevel(m.Goal.alliance, 0);
     yield* a.delay(1500);
+    held = m.status().liftDeg;
+    // opening the claw there sends it the rest of the way down
+    m.setClawClosed(false);
+    yield* a.delay(1500);
   });
+  assert.ok(Math.abs(held - 75) <= 15, `held at ${held}`);
   assert.ok(sim.robot.macros.liftAtBottom());
+});
+
+test('an autonomous autoClaw grab lifts the Pin off the floor, as driver control\'s does', () => {
+  // facing the yellow Pin standing at (-23.55, -23.55), its claw reaching it 19in on, empty and down
+  let before = null;
+  const sim = run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    before = m.status().liftDeg;
+    yield* a.drive(22, { timeoutMs: 3000 });
+    yield* a.delay(600);
+  }, { preload: false });
+  const st = sim.robot.macros.status();
+  assert.ok(st.clawClosed && sim.robot.macros.pinInClaw(), 'grabbed');
+  assert.ok(before < 5, `down before the grab: ${before}`);
+  assert.ok(Math.abs(st.liftDeg - 75) <= 15, `lifted to ${st.liftDeg}`);
 });
 
 test('opening the claw over a Goal with the lift up stacks the Pin at the Goal\'s next level', () => {

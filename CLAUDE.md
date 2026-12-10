@@ -37,8 +37,8 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 ## The robot (2026-11-27)
 - Tank since 2026-11-21: six 2.75in wheels (omni corners, traction middle), 4 blue motors,
   600:450 to the wheels (~65 in/s free), vertical and horizontal tracking wheels, IMU, distance
-  sensors for MCL. Ports are config.hpp's (team list 2026-11-28; vertical wheel and lift signs
-  unchecked). Claw piston on A since 2026-12-04. Lift heights re-measured 2026-12-04: every goal
+  sensors for MCL. Ports are config.hpp's (team list 2026-11-28; lift signs unchecked; the
+  horizontal wheel's sign flipped 2026-12-09 from the logs, see Planner runs). Claw piston on A since 2026-12-04. Lift heights re-measured 2026-12-04: every goal
   starts at L1 (setLiftLevel() takes the L number; sim/js/macros.js copies the table). Side
   toggles, their opticals, the alliance picker and the AI Vision sensor were removed 2026-11-28
   (in git history).
@@ -47,8 +47,10 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   unchecked. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
 - Y (half_turn.cpp, 2026-11-28): port 4's motor 180 deg per press, nonstop once held
   kHalfTurnHoldDelayMs, finishing its half turn on release; presses before a half turn ends
-  (kHalfTurnDoneDeg) are ignored, so nothing queues. Driver only, not in the sim; its
-  cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot.
+  (kHalfTurnDoneDeg) are ignored, so nothing queues. Not in the sim; its
+  cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot. The planner's
+  half turns at the start get halfturn::waitForTurn(500 per half turn + 500 ms) before driving
+  (user 2026-12-09); elsewhere the robot drives on while they turn.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).
 - TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. The analyzer's
   tunefile.js ROBOT_SCHEMA is tune.cpp's schema() (its test reads tune.cpp).
@@ -67,6 +69,53 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - Off the field MCL corrected onto the room's walls: 11in and 28in jumps mid-moveToPoint in
   SL000121/123, driving the robot well past its point. Skip point motions with corrections
   (why: see Stop jitter and MCL jumps below).
+
+## Planner runs (2026-12-09, SL000154-157: planner's Triple Pin, battery 3-7%, debris on x > 0)
+- The horizontal tracking wheel read backward: in-place turns put 6.5in/rad of sideways travel in
+  the pose (SL121-138: ~0.4), the robot ended leg 1 12in past its point (+x) and was 12-18in off
+  all run. Re-integrated with the sign flipped, odometry alone fits the wall readings to 0.8in
+  median (6.6in as logged). Hardware changed between 11-28 and 12-09; the code didn't. Fixed in
+  config.hpp (kHorizontalTracking 10, offset 3.05 from the in-place turns); push test unchecked.
+  MCL had it right all run (it matched the walls); the 6in correction cap held it off.
+- The planner's sections were voltageBudget 12, no accel cap: plans ask ~200 in/s^2 from rest,
+  the robot did 65-100. Fwd accel 120 + budget 10 plans 6.49s of driving instead of 4.64.
+- SL154/157 ended after leg 2: stuck 2.2s at 12V on one side (on the goal it overshot), leg 2
+  timed out short of waypoint 2 and the routine returned.
+- Leg 1 (SL164-172): 4in behind at 12V on its tight curve, overshooting 6-9in and 30-50 deg; now
+  turn 120 deg/s / 300 deg/s^2 and fwd 22 in/s (autons.cpp). The models' 10V is ~33 in/s on the
+  robot, not 45.
+- Beam cone 15 -> 3 deg (BeamModel::coneHalfAngleDeg, mcl.js, field.js, tunefile.js; user
+  2026-12-09): at the Triple Pin's start the side sensors read the walls 66.5in out, the 15 deg cone
+  expected the loaders' corners 4.8 deg off, and MCL moved the pose ~5in in 4 of 5 runs (under the
+  6in cap). SL021-073 read a loader 64% within 2 deg, 30% at 2-4, chance past 4. The sim doesn't
+  model the cone (center ray both sides), so its suite can't judge it; unchecked on the robot.
+- SL173-179 (3 deg from SL175): the start jump is gone. Of ~17s, ~7s was end holds: scoring legs
+  pushed the goal 2-3in short at 6-9V (turn stuck up to 21 deg) for the whole 1.5s overtime, leg 2
+  crept 0.1 in/s at 1.2V. TrajectoryFollowConfig::stallMs 300 (tank): the hold gives up once the
+  robot stands still (<1 in/s, <3 deg/s). SL173/177 hung at leg 2's cusp: paused there, RAMSETE's
+  gain (the reference's speed) is 0, 0.6V for 2.5s; the tank's plan now waits only while its
+  reference moves >= 6 in/s. Turns a leg drives on from are chained (planner Copy C++; ~0.3s each).
+  Sim-checked only. A planner turn can set its least volts ("at least V", points field
+  turnMinVolts -> turnTo's Options::minVolts); Triple Pin's last turn has 5 (user 2026-12-09). Legs that end
+  in a turn are chained into it (TrajectoryFollowConfig::chain: ends within chainErrorIn 3in at the
+  plan's end, any heading, motors left on; user 2026-12-09; the planner adds it). A turning point's
+  lift can wait for the turn ("Lift after", liftAfterTurn). A point can wait (waitMs -> pros::delay(), at the
+  start after the half turns; Triple Pin's 500 ms). A point can loop back to an earlier
+  one (loop {from, count, liftPerLoop}: a for loop over its legs, its ends cut legs; every lift in it
+  above the bottom climbs liftPerLoop levels each time round, level + i, default 1, the bottom
+  stays); the
+  planner warns when the loop's last point isn't on its first. Triple Pin's points line matches its
+  routine again (user's hand edits: L0 at points 2 and 6, 2V last turn, L3 after it). Chaining broke
+  it on the robot (SL191-192, ended after the first grab): a chained leg reaches its last point and
+  ends on one tick, and auton.cpp's waitWhileRunning() stopped polling before seeing it; it checks
+  once more after the motion ends now (the sim's auton.js already did).
+- SL193-196: each score waited out waitForLift(1500): carrying a stack the lift stalls ~15.5 deg
+  short (kP 0.1, no kI, 2.5V), just past kLiftToleranceDeg 15. waitForLift() now also ends once
+  the lift stands still 150ms within 30 deg (event lift_still), and kLiftGravityVolts 1.08 -> 2.0
+  (user: 3 if it needs over 2.5V to hold, else 2); sim mirrors both. Unchecked on the robot. Leg 4 still takes a 4-5in -y correction (SL175/178/179), unexplained.
+- Refine on SL173-179: PIDs no change (turn's unsettled steps are goal pushes; 1 drive step). MCL
+  tuner (calibrated world, 40 evals) no change (holdout "none"). Calibration: noise 0.33x the sim's,
+  outliers 0.8%, dropouts 31%, right sensor (rightIn 3.6) reads 0.97in short (n 203, others ~0).
 
 ## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
 - Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in
@@ -89,12 +138,20 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   of 0.5s, 10in isn't fixed in 6s. Off from relocalizeGlobally() to its first correction.
 - Object size (pros::Distance::get_object_size(), 0-400; ~constant with range for a wall, shrinks
   for a Pin) is logged in "mcl.size" with raw mm and confidence; `size_digest.py SL*.CSV` sums it
-  by range and map fit. Measured 2026-12-06 (SL139-153, one field wall, front sensor; which log is
-  which inferred, not confirmed): field wall 57-96 (96 at 14in, 58-71 slanted 30-45 deg), nothing
-  or conf 6 / size -1 past ~45in slanted or ~57in square; goal+Pin and Cup+Pin at ~21-27in 32-39;
-  a lone Pin not seen; what looks like room walls 106-138 at 36-67in (left sensor). Past 200mm,
-  minConfidence 20 dropped 27% of the 45-100 readings but 0.1% of the >100 ones: it keeps room
-  walls and drops distant field wall. Proposed gate: keep 45-100 (upper only past ~20in), -1 kept.
+  by range and map fit. Measured 2026-12-06 (SL139-153; which log is which inferred): field wall,
+  front sensor 57-96 (square 14-32in, slanted 30-45 deg 23-41in), left sensor (also a field wall,
+  user 2026-12-08) 106-138 square at 36-67in, 64-86 slanted at 17-33in: the same wall type reads
+  up to 2x apart, so no upper bound. Goal+Pin and Cup+Pin at ~21-27in 32-39; a lone Pin not seen.
+  No room walls measured. Size -1 comes with confidence 6-9; conf 11-19 field-wall readings were
+  steady (+-0.2in) but minConfidence 20 drops them (mcl.minConfidence=10 untried).
+- LocalizerConfig::minObjectSize 45 (2026-12-08): update()'s readings only, not wall resets or
+  calibrateMounts(); -1 passes. Sim: world.js reports wall 90, a Goal with a Pin 35 (field.js),
+  unmeasured -1, half the outliers 35; calibrated worlds set outlierElementShare 0 (a log shows
+  only what got past). Suite, 10 seeds: no change beyond noise; its gain is the robot's elements.
+- Sensors are two corner pairs (user 2026-12-08): front+right on the right side, back+left on the
+  left, near mid-length. The sim's mounts are the edge midpoints, 7in out. Sim with the pairs:
+  worst error ~0.5in higher (noisy end max 1.6 vs 0.7) but bumps recover faster (7in 2.7 vs 3.8s).
+  Front/back look along the robot past 6-10in of it: back read 7.2in at conf 63 in SL139-140.
 
 ## Tank trajectories (2026-11-27, sim; the Trajectory Example ran on the robot 2026-11-28)
 - motion/tank_path.cpp (quintic Hermite, heading = tangent, curvature 0 at stops),
@@ -108,6 +165,25 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   (Leads with Auto/Front/Back, tank only; Reverse flips it).
 - strafe() stays holonomic only. Sim: "Tank trajectory tour" routine; planner.html plans for its
   Robot tab's chassis and models (or a dropped TUNE.CFG or SL*.CSV's).
+- The planner draws and checks the robot with its goal aligner (field.js robotShape(): a notch
+  in the front's middle, 5in across x 2.5 deep by default, user 2026-12-08; front edge offset from
+  the tracking center). Seat in aligner moves a point so the nearest Goal/Pin/Cup rests in it; a
+  5.61in Goal rests on a 5in notch's corners, its middle 1.89in past the front edge. Point x3/x6
+  zoom. autons.cpp's kFrontIn 8.35 and routines.js's 17in length are the old robot's.
+- Autonomous's bottom lift matches driver control's (2026-12-08, user): an autoClaw grab lifts to
+  75 deg kGrabLiftDelayMs later, setClawClosed(false) at the bottom sends it down from 75, and
+  setLiftLevel(goal, 0) with the claw shut stops at 75. Before, the lift stayed at 75 after
+  grabPreload(), so autoClaw (which needs it down) never grabbed after opening the claw. The sim
+  mirrors it; its macros have grabPreload(), which the planner's Run calls first.
+- Planner points can also turn autoClaw on/off (setAutoClaw; needs the claw open and empty, and
+  autonomous() shuts it on the preload first, so the planner warns until a point opens or scores;
+  followTrajectory ignores autoClaw's 5V cap, so slow the section onto the Pin, and give it a
+  straight run-in: off a curve the robot swings a few degrees and the claw passes beside it),
+  set the lift (setLiftLevel), run half turns (halfturn::turn(), added for
+  autonomous 2026-12-08; not in the sim), turn in place (turnTo) and score (autons.cpp's
+  scoreOnGoal()). A turn or score is a hold: it ends a section that stops, and the path is one
+  trajectory per leg between holds (kName, kName2, ...), the next leg starting from the turn's
+  heading. Copy C++ adds a "Sapphire Paths points" JSON line Paste C++ reads legs and actions from.
 
 ## MCL for the tank (2026-11-28, sim only, untested on the robot)
 - The tank's real problem was heading, not turning: it reads walls at a slant, where an IMU heading

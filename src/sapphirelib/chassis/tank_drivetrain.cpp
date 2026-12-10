@@ -815,7 +815,8 @@ motion::MotionResult TankDrivetrain::followTrajectory(const motion::Trajectory& 
         pros::delay(kLoopDelayMs);
     }
 
-    if (!handedOff) stop();
+    // a chained end (TrajectoryFollowConfig::chain) leaves its volts on for the next motion too
+    if (!handedOff && !follower.chainedOut()) stop();
     motion::MotionResult result = follower.result();
     if (handedOff) {
         result.reason = motion::ExitReason::settled;

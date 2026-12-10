@@ -237,6 +237,8 @@ void MonteCarloLocalizer::update() {
         sample.objectSize = sensors_[s].get_object_size();
         DistanceReading reading = distanceReadingFromMm(sample.rawMm, sample.confidence,
                                                         config_.minConfidence, config_.filter.beam);
+        // off something too small to be a wall: a game element (LocalizerConfig::minObjectSize)
+        if (!objectSizeAccepted(sample.objectSize, config_.minObjectSize)) reading.valid = false;
         if (spinning) reading.valid = false;
         const SensorRay ray = sensorRay(0.0, 0.0, beamHeadingDeg, filter_.sensors()[s]);
         const double closingSpeed = velocityX * ray.dirX + velocityY * ray.dirY;

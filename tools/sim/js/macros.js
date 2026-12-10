@@ -81,9 +81,13 @@
   const kLiftOutputLimit = 12.7;
   const kLiftMaxVolts = 12.0;
   const kLiftMaxDownVolts = 9.0;
-  const kLiftGravityVolts = 1.08;
+  const kLiftGravityVolts = 2.0; // macros.cpp's (Auto-Tune's kG 1.08 raised for a stack's weight)
   const kLiftRestDeg = 2.0;
   const kLiftToleranceDeg = 15.0;
+  // waitForLift() also ends once the lift stands still near its target (macros.cpp's kLiftStill*)
+  const kLiftStillReachDeg = 30.0;
+  const kLiftStillDeg = 1.0;
+  const kLiftStillMs = 150;
   const kLiftPeriodMs = 20;
   const kClawSpeedVolts = 5.0;
   const kClawSpeedOffDelayMs = 350;
@@ -120,6 +124,10 @@
   // the lift above this counts as up, for landing on a Goal rather than dropping on the floor: under
   // the lowest score's dip (ALLIANCE's L1 dips to 45 since the 2026-12-04 heights)
   const kLiftUpDeg = 30.0;
+  // macros.cpp's Bottom lift: at the bottom level the lift holds the pin off the floor here with the
+  // claw shut, kGrabLiftDelayMs after a grab
+  const kBottomClosedLiftDeg = 75.0;
+  const kGrabLiftDelayMs = 45;
 
   /** sapphirelib::TimedFlag: a value, and since when it's been that. */
   class TimedFlag {
@@ -390,6 +398,7 @@
       if (!state.autoClaw.on) return;
       state.autoClaw.on = false;
       state.autoClaw.grabMs = null;
+      state.autoClaw.liftPending = false;
       auton.setSpeedLimit(12.0);
       log(`autoClaw off (${why})`);
     }
@@ -407,9 +416,18 @@
       if (state.autoClaw.grabMs === null && grabReady(aim)) {
         setPiston(true, nowMs);
         state.autoClaw.grabMs = nowMs;
+        state.autoClaw.liftPending = true;
         state.lastGrab = aim;
         log(`autoClaw grabbed (sensor ${mm} mm, ${(aim.approachMmPerMs * 1000 / 25.4).toFixed(1)} in/s, ` +
           `aimed at ${Math.round(aim.aimMm)} mm)`);
+      }
+      // macros.cpp's liftOffFloor(): the jaws shut on the pin before it leaves the floor, then up off it
+      if (state.autoClaw.liftPending && state.autoClaw.grabMs !== null && nowMs - state.autoClaw.grabMs >= kGrabLiftDelayMs) {
+        state.autoClaw.liftPending = false;
+        if (state.clawClosed && state.level === 0 && state.target <= levelDeg(0) + kLiftToleranceDeg) {
+          sendLift(kBottomClosedLiftDeg);
+          log('grab lift');
+        }
       }
       if (state.autoClaw.grabMs !== null && nowMs - state.autoClaw.grabMs >= kClawSpeedOffDelayMs) endAutoClaw('grabbed');
     }
@@ -450,6 +468,8 @@
           state.clawOpenedMs = now();
           clawLoaded.set(pieceInClaw(clawSensorMm()), now());
           state.autoClaw.grabMs = null;
+          // macros.cpp: opening it at the bottom sends the lift down from where a grab holds it
+          if (state.level === 0 && Math.abs(state.target - kBottomClosedLiftDeg) < 1.0) sendLift(levelDeg(0));
         }
         setPiston(closed, now());
         log(`setClawClosed(${closed})`);
@@ -489,7 +509,19 @@
         entry = Math.min(Math.max(entry, level > 0 ? 1 : 0), top);
         if (levelNumber(entry) !== level) log(`setLiftLevel(): ${t.name} has no L${level}, so L${levelNumber(entry)}`);
         state.level = entry;
-        sendLift(levelDeg());
+        // macros.cpp: at the bottom with the claw shut, it stops off the floor
+        sendLift(entry === 0 && state.clawClosed ? kBottomClosedLiftDeg : levelDeg());
+      },
+
+      /**
+       * macros.cpp's grabPreload(), which autonomous() runs ahead of the routine: the claw shut on
+       * the preload, and kGrabLiftDelayMs later, at the bottom, up off the floor.
+       */
+      *grabPreload() {
+        setPiston(true, now());
+        yield* auton.delay(kGrabLiftDelayMs);
+        if (state.level === 0) sendLift(kBottomClosedLiftDeg);
+        log('grabPreload()');
       },
 
       setLiftDeg(deg) {
@@ -505,7 +537,17 @@
       /** waitForLift(timeoutMs), with the background motions running meanwhile. */
       *waitForLift(timeoutMs) {
         const gen = state.commandGen;
-        return yield* auton.waitUntil(() => state.settledGen === gen && gen === state.commandGen && state.settled, timeoutMs);
+        let stillAt = state.liftDeg;
+        let stillSinceMs = now();
+        return yield* auton.waitUntil(() => {
+          if (state.settledGen === gen && gen === state.commandGen && state.settled) return true;
+          if (!(Math.abs(state.liftDeg - stillAt) <= kLiftStillDeg)) {
+            stillAt = state.liftDeg;
+            stillSinceMs = now();
+            return false;
+          }
+          return now() - stillSinceMs >= kLiftStillMs && Math.abs(state.target - state.liftDeg) <= kLiftStillReachDeg;
+        }, timeoutMs);
       },
 
       // only R2's scores count, and update() never runs in autonomous

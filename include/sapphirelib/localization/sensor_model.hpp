@@ -60,13 +60,16 @@ struct BeamModel {
     /**
      * how far either side of its center the beam reaches, in degrees: a reading is the nearest
      * thing added to the map (FieldMap::addBox(), addSegment()) anywhere in that cone and facing
-     * it, or the wall along the center ray if that's nearer (FieldMap::castBeamIn()). The beam is
-     * a cone, and it sees a narrow object well off its center: from 9in out, the face of a loader
-     * 2in clear of the center (96671H's SL000028), but not 3in clear (SL000034), so somewhere from
-     * 13 to 19 degrees. 0 reads along the center ray alone. Only maps with something added to them
-     * see a difference
+     * it, or the wall along the center ray if that's nearer (FieldMap::castBeamIn()). 96671H's
+     * full-field logs (SL000021-073, 2000+ readings with a loader beside the beam) read the loader
+     * 64% of the time within 2 degrees of the center, 30% at 2-4, and no more than chance past 4;
+     * SL000164-172 never read one 4-6 degrees off at 54in. At 15 the localizer expected the
+     * loaders from the Triple Pin's start, 4.8 degrees off, and moved the pose 5in (SL000168-172).
+     * Close in the beam reaches further than this (a loader face 2in clear at 9in, SL000028):
+     * it's more a beam about 2in wide than a cone, so a face that close reads as an outlier. 0
+     * reads along the center ray alone. Only maps with something added to them see a difference
      */
-    double coneHalfAngleDeg = 15.0;
+    double coneHalfAngleDeg = 3.0;
 };
 
 /**
@@ -220,6 +223,21 @@ private:
  */
 DistanceReading distanceReadingFromMm(std::int32_t millimeters, std::int32_t confidence,
                                       std::int32_t minConfidence, const BeamModel& beam);
+
+/**
+ * @brief Whether a reading is off something big enough to be a wall
+ *
+ * pros::Distance::get_object_size() is about the same at any range for something that fills the
+ * beam, and less the further off something narrower than the beam is. On 96671H's field wall it
+ * read 57 to 138 (by sensor and slant), and on a Goal with a Pin or a Cup and Pin 32 to 39
+ * (SL000139-153). A size the sensor couldn't give (-1, or PROS_ERR) passes: it comes with low
+ * confidence, which distanceReadingFromMm() judges
+ *
+ * @param objectSize pros::Distance::get_object_size(), 0 to 400
+ * @param minObjectSize the smallest size to accept. 0 or less accepts everything
+ * @return true the reading may be used
+ */
+bool objectSizeAccepted(std::int32_t objectSize, std::int32_t minObjectSize);
 
 /**
  * @brief Correct a reading for the time it took to arrive

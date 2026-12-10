@@ -254,7 +254,12 @@ template <class Done> bool waitWhileRunning(const char* kind, Done&& done) {
         if (motionCount.load() >= first && done()) return true;
         pros::delay(kPollMs);
     }
-    return false;
+    // once more after the block ends: a motion that reaches the point and ends on the same tick (a
+    // chained trajectory's last point, TrajectoryFollowConfig::chain) did get there, but between
+    // two polls. Without this the Triple Pin's waitUntilWaypoint(3) returned false and the routine
+    // ended after its first grab (SL000191-192). The progress stays published after a motion ends.
+    // The simulator's auton.js checks before it asks whether the motion is still running
+    return motionCount.load() >= first && done();
 }
 
 // --- the wall resets ---

@@ -29,9 +29,10 @@
   const kSensorNames = ['Front', 'Right', 'Back', 'Left'];
   const BUDGETS = [['Quick', 40], ['Normal', 100], ['Thorough', 200]];
 
-  // a simulated robot to calibrate from when there are no real logs yet: the Demo button
-  const MYSTERY_WORLD = { sensorNoiseScale: 1.8, sensorDropoutPct: 5, sensorOutlierPct: 4, sensorDelayMs: 45,
-    wheelDiameterErrorPct: 2 };
+  // a simulated robot to calibrate from when there are no real logs yet: the Demo button. Its
+  // outliers aren't game elements, so the size filter leaves them all in the logs to find
+  const MYSTERY_WORLD = { sensorNoiseScale: 1.8, sensorDropoutPct: 5, sensorOutlierPct: 4, outlierElementShare: 0,
+    sensorDelayMs: 45, wheelDiameterErrorPct: 2 };
 
   let ctx;
   let $;

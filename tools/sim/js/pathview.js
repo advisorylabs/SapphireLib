@@ -21,10 +21,25 @@
  * and sections[k] is { constraints, stopAtEnd, direction }: direction is which
  * end leads on a tank (TrajectorySection::direction), 'automatic', 'forward'
  * or 'reverse' (DIRECTIONS). A waypoint may also say what
- * the robot's claw does on reaching it: claw 'open' or 'close' (see ACTIONS),
- * absent for nothing. They go out in the
- * routine Copy C++ writes after the sections: the trajectory in the background
- * (runAsync()), and each action after a waitUntilWaypoint() for its point.
+ * happens there (absent for nothing): claw 'open' or 'close' (see ACTIONS),
+ * autoClaw 'on' or 'off' (macros::setAutoClaw()), lift { goal, level } (macros::setLiftLevel()), halfTurns (the half-turn
+ * motor's halfturn::turn(); the start's finish before the robot moves) as the plan reaches the point, and turnToDeg (a
+ * turn in place, at least turnMinVolts if set: turnTo()'s Options::minVolts; liftAfterTurn moves the
+   * point's lift to after that turn, before it drives on), waitMs (pros::delay() after the point's
+ * actions, and at the start after the half turns' wait: the routine waits, and the robot with it
+ * unless the point is partway through a leg)
+ * and score (autons.cpp's scoreOnGoal()) with the robot
+ * stopped there. A point may also loop: loop { from, count, liftPerLoop } on it sends the routine
+ * back to just after point `from` once it's done here, `count` times round in all (a for loop in
+ * the C++), every lift in that stretch above the bottom climbing liftPerLoop levels each time round
+ * (1 unless it says: scores stack on the goal; 0 for the same level each time; a lift to the
+ * bottom stays there).
+ * Its two ends cut the path into legs as holds do, and the loop's last point should be where its
+ * first is, facing the same way, since each time round starts from there.
+ * A point that turns or scores is a hold: it ends a section
+ * that stops (normalizeHolds()), and the path is planned and driven as one
+ * trajectory per leg between holds (legsOf(), planLegs()). They go out in the
+ * routine Copy C++ writes after the legs' sections (routineSteps()).
  *
  * Plain script: window.SIM.pathview in a browser, require('./pathview.js') in
  * Node.
@@ -46,6 +61,9 @@
   // the footprint, kept apart from the paths: it's the robot's, not any one path's
   const kRobotStorageKey = 'sapphire-sim.robot.v1';
   const kSnapIn = 0.5;
+  // Seat in aligner: how far from the aligner a Goal, Pin or Cup may be, and the gap it leaves
+  const kSeatReachIn = 18;
+  const kSeatClearIn = 0.02;
   const kFieldHalfIn = 70.25;
   const AXES = [['forward', 'Fwd', 'in'], ['strafe', 'Strafe', 'in'], ['turn', 'Turn', '°']];
   // each section's color, by the page's CSS tokens (render.js reads the same names)
@@ -59,6 +77,19 @@
   ];
   // each mechanism's field and name, in ACTIONS' order
   const MECHANISMS = [['claw', 'Claw']];
+  // the lift's goals and their top level, as macros.cpp's ladder has them (every goal from L1; 0 is
+  // the bottom): what a point's lift can be set to
+  const LIFT_GOALS = [
+    { goal: 'alliance', label: 'ALLIANCE', top: 6 },
+    { goal: 'medium', label: 'MEDIUM', top: 5 },
+    { goal: 'center', label: 'CENTER', top: 5 },
+  ];
+  // everything a point can do, as its fields
+  const POINT_FIELDS = ['claw', 'autoClaw', 'lift', 'liftAfterTurn', 'halfTurns', 'waitMs', 'turnToDeg', 'turnMinVolts', 'score', 'loop'];
+  // the most times round a loop, and how far its last point may end from its first
+  const kMaxLoopCount = 20;
+  const kLoopGapIn = 2;
+  const kLoopGapDeg = 10;
   // TrajectorySection::direction's values (DriveDirection), and what the tab calls them
   const DIRECTIONS = [
     { value: 'automatic', label: 'Auto', title: 'Goes along with the rest of its run; if no section of the run says, '
@@ -141,11 +172,12 @@
 
   function insertWaypoint(doc, index, point) {
     const w = { xIn: point.xIn, yIn: point.yIn, headingDeg: point.headingDeg === undefined ? null : point.headingDeg };
-    for (const [field] of MECHANISMS) if (point[field]) w[field] = point[field];
+    for (const field of POINT_FIELDS) if (point[field] !== undefined && point[field] !== null) w[field] = point[field];
     // the first point is where the robot starts: it always has a heading
     if (doc.waypoints.length === 0 && w.headingDeg === null) w.headingDeg = 0;
     doc.waypoints.splice(index, 0, w);
     for (let k = 0; k < doc.breaks.length; ++k) if (doc.breaks[k] >= index) doc.breaks[k]++;
+    for (const p of doc.waypoints) if (p !== w && p.loop && p.loop.from >= index) p.loop.from++;
     tidyBreaks(doc);
     return index;
   }
@@ -160,6 +192,12 @@
     if (k >= 0) mergeSections(doc, k);
     doc.waypoints.splice(index, 1);
     for (let i = 0; i < doc.breaks.length; ++i) if (doc.breaks[i] > index) doc.breaks[i]--;
+    // a loop back to the point removed goes with it
+    for (const p of doc.waypoints) {
+      if (!p.loop) continue;
+      if (p.loop.from === index) delete p.loop;
+      else if (p.loop.from > index) p.loop.from--;
+    }
     if (index === 0 && doc.waypoints.length && doc.waypoints[0].headingDeg === null) doc.waypoints[0].headingDeg = 0;
     tidyBreaks(doc);
   }
@@ -189,6 +227,8 @@
     for (const w of doc.waypoints) if (w.headingDeg !== null) endHeading = w.headingDeg;
     const points = doc.waypoints.slice().reverse();
     if (points[0].headingDeg === null) points[0].headingDeg = endHeading;
+    // a loop doesn't run backward
+    for (const w of points) delete w.loop;
     const breaks = doc.breaks.map((b) => n - 1 - b).reverse();
     // reversed section k ends where old section (count - 2 - k) did
     const flipped = { automatic: 'automatic', forward: 'reverse', reverse: 'forward' };
@@ -248,12 +288,396 @@
     return best;
   }
 
-  /** Set what waypoint j has `field`'s mechanism do: one of ACTIONS' values, or null for nothing. */
+  /**
+   * Set what waypoint j does: `field` one of POINT_FIELDS, `value` its value (claw 'open' or
+   * 'close', lift { goal, level }, halfTurns a count, turnToDeg a heading, turnMinVolts the turn's
+   * least volts (Options::minVolts), liftAfterTurn true, waitMs a delay, score true), or null, false
+   * or a halfTurns, waitMs or turnMinVolts of 0 for nothing. Clearing turnToDeg clears turnMinVolts and liftAfterTurn
+   * with it, and clearing lift clears liftAfterTurn.
+   */
   function setAction(doc, j, field, value) {
     const w = doc.waypoints[j];
     if (!w) return;
-    if (value) w[field] = value;
-    else delete w[field];
+    const none = value === null || value === undefined || value === false || value === '' ||
+      ((field === 'halfTurns' || field === 'turnMinVolts' || field === 'waitMs') && !(value > 0));
+    if (none) delete w[field];
+    else w[field] = value;
+    if (field === 'turnToDeg' && none) {
+      delete w.turnMinVolts;
+      delete w.liftAfterTurn;
+    }
+    if (field === 'lift' && none) delete w.liftAfterTurn;
+  }
+
+  /**
+   * Whether point j turns autoClaw on with the claw, as far as the routine knows, still shut on the
+   * preload: autonomous closes it on the preload before the routine (macros::grabPreload()), and
+   * autoClaw only grabs with the claw open and empty. A claw opened, or a score, at or before j
+   * empties it.
+   */
+  function autoClawWithoutOpenClaw(doc, j) {
+    const w = doc.waypoints[j];
+    if (!w || w.autoClaw !== 'on') return false;
+    for (let i = 0; i <= j; ++i) {
+      const p = doc.waypoints[i];
+      if (p.claw === 'open' || (i < j && p.score)) return false;
+    }
+    return true;
+  }
+
+  /** Whether the robot turns or scores at waypoint w, standing still: a hold. */
+  function isHold(w) {
+    return !!w && (w.score === true || Number.isFinite(w.turnToDeg));
+  }
+
+  /** Whether any point does more than open or close the claw. */
+  function hasRoutineActions(doc) {
+    return doc.waypoints.some((w) => w.autoClaw || w.lift || w.halfTurns > 0 || w.waitMs > 0 || w.loop || isHold(w));
+  }
+
+  // levels a loop's lifts climb each time round: 1 unless it says
+  function loopClimb(loop) {
+    return Number.isFinite(loop.liftPerLoop) ? Math.round(loop.liftPerLoop) : 1;
+  }
+
+  /** Every point's loop: { from, to, count, liftPerLoop }, to the point it's on. */
+  function loopsOf(doc) {
+    const out = [];
+    doc.waypoints.forEach((w, j) => {
+      if (w.loop && Number.isInteger(w.loop.from) && w.loop.count >= 2) {
+        out.push({ from: w.loop.from, to: j, count: Math.min(kMaxLoopCount, Math.round(w.loop.count)),
+          liftPerLoop: loopClimb(w.loop) });
+      }
+    });
+    return out;
+  }
+
+  /**
+   * The loops Copy C++ and Run drive: back to an earlier point, and not inside or across another
+   * (the first one wins). Two may meet at a point, one ending where the next starts.
+   */
+  function validLoops(doc) {
+    const ok = [];
+    for (const l of loopsOf(doc)) {
+      if (l.from < 0 || l.from >= l.to) continue;
+      if (ok.some((o) => l.from < o.to && o.from < l.to)) continue;
+      ok.push(l);
+    }
+    return ok;
+  }
+
+  // the points the path is cut into legs at: its holds and its loops' ends
+  function cutPoints(doc) {
+    const cuts = new Set();
+    doc.waypoints.forEach((w, j) => { if (isHold(w)) cuts.add(j); });
+    for (const l of validLoops(doc)) {
+      cuts.add(l.from);
+      cuts.add(l.to);
+    }
+    return cuts;
+  }
+
+  /** The driving the loops add to the plan: each loop's legs again, count - 1 more times. */
+  function loopDrivingS(doc, plan) {
+    if (!plan || !plan.ok) return 0;
+    let extra = 0;
+    for (const l of validLoops(doc)) {
+      const body = plan.legs.filter((leg) => leg.first >= l.from && leg.last <= l.to);
+      extra += (l.count - 1) * body.reduce((sum, leg) => sum + leg.trajectory.durationS(), 0);
+    }
+    return extra;
+  }
+
+  /**
+   * What's wrong with the loops, as sentences: one not driven, a last point away from where each
+   * time round starts (position, or the heading the plan has there), a lift climbing past its goal's
+   * top or below the bottom.
+   */
+  function loopProblems(doc, plan) {
+    const problems = [];
+    const valid = validLoops(doc);
+    for (const l of loopsOf(doc)) {
+      if (!valid.some((v) => v.to === l.to)) {
+        problems.push(l.from >= l.to ? `point ${l.to}'s loop must go back to an earlier point`
+          : `point ${l.to}'s loop crosses another loop, so it isn't driven`);
+      }
+    }
+    for (const l of valid) {
+      const a = doc.waypoints[l.from];
+      const b = doc.waypoints[l.to];
+      const gap = Math.hypot(a.xIn - b.xIn, a.yIn - b.yIn);
+      if (gap > kLoopGapIn) {
+        problems.push(`point ${l.to} is ${gap.toFixed(1)} in from point ${l.from}, where each time round its loop starts`);
+      }
+      if (plan && plan.ok) {
+        const out = plan.legs.find((leg) => leg.first === l.from);
+        const back = plan.legs.find((leg) => leg.last === l.to);
+        if (out && back) {
+          const leaves = out.trajectory.samples[0].headingDeg;
+          const arrives = Number.isFinite(b.turnToDeg) ? b.turnToDeg
+            : back.trajectory.samples[back.trajectory.samples.length - 1].headingDeg;
+          const off = Math.abs(((arrives - leaves) % 360 + 540) % 360 - 180);
+          if (off > kLoopGapDeg) {
+            problems.push(`point ${l.to} faces ${off.toFixed(0)}° off how its loop leaves point ${l.from}`);
+          }
+        }
+      }
+      for (let j = l.from + 1; j <= l.to && l.liftPerLoop; ++j) {
+        const lift = doc.waypoints[j].lift;
+        if (!lift || lift.level === 0) continue;
+        const goal = LIFT_GOALS.find((g) => g.goal === lift.goal);
+        const lastLevel = lift.level + (l.count - 1) * l.liftPerLoop;
+        if (lastLevel < 0 || (goal && lastLevel > goal.top)) {
+          problems.push(`point ${j}'s lift reaches L${lastLevel} on its last time round`);
+        }
+      }
+    }
+    return problems;
+  }
+
+  /**
+   * Every hold in the middle of the path made the end of a section that stops: the robot turns and
+   * scores standing still, between one leg's trajectory and the next. Returns the points it changed.
+   */
+  function normalizeHolds(doc) {
+    const changed = [];
+    const cuts = cutPoints(doc);
+    for (let j = 1; j < doc.waypoints.length - 1; ++j) {
+      if (!cuts.has(j)) continue;
+      let k = doc.breaks.indexOf(j);
+      if (k < 0) {
+        if (!splitAt(doc, j)) continue;
+        k = doc.breaks.indexOf(j);
+        changed.push(j);
+      }
+      if (!doc.sections[k].stopAtEnd) {
+        doc.sections[k].stopAtEnd = true;
+        if (!changed.includes(j)) changed.push(j);
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * The path cut at its holds: [{ first, last, sections }], one trajectory per leg, from waypoint
+   * `first` to waypoint `last`, with toSections()'s sections for it. A leg after the first doesn't
+   * have its first point yet: legSections() adds it, facing where the hold left the robot. For a
+   * doc normalizeHolds() has seen to.
+   */
+  function legsOf(doc) {
+    const n = doc.waypoints.length;
+    const sections = toSections(doc);
+    if (n < 2) return [{ first: 0, last: Math.max(0, n - 1), sections }];
+    const ends = doc.sections.map((_, k) => (k < doc.breaks.length ? doc.breaks[k] : n - 1));
+    const cuts = [0];
+    const at = cutPoints(doc);
+    for (let j = 1; j < n - 1; ++j) if (at.has(j) && doc.breaks.includes(j)) cuts.push(j);
+    cuts.push(n - 1);
+    const legs = [];
+    let k = 0;
+    for (let c = 0; c + 1 < cuts.length; ++c) {
+      const leg = { first: cuts[c], last: cuts[c + 1], sections: [] };
+      while (k < sections.length && ends[k] <= leg.last) leg.sections.push(sections[k++]);
+      legs.push(leg);
+    }
+    return legs;
+  }
+
+  /** A leg's sections to drive, its first point added (after the first leg) facing headingDeg. */
+  function legSections(doc, leg, k, headingDeg) {
+    const sections = clone(leg.sections);
+    if (!sections.length || !sections[0].waypoints.length) return sections;
+    if (k === 0) {
+      sections[0].waypoints[0].headingDeg = headingDeg;
+    } else {
+      const w = doc.waypoints[leg.first];
+      sections[0].waypoints.unshift({ xIn: w.xIn, yIn: w.yIn, headingDeg });
+    }
+    return sections;
+  }
+
+  // where the robot faces leaving a leg's first point: the hold's turn, else what it arrived facing
+  function departureHeading(doc, leg, arrivalDeg) {
+    const w = doc.waypoints[leg.first];
+    return Number.isFinite(w.turnToDeg) ? w.turnToDeg : arrivalDeg;
+  }
+
+  /**
+   * The legs planned, each from where the last left the robot: { ok, error, legs: [{ first, last,
+   * sections, trajectory }], trajectory } with trajectory the legs end to end, for drawing and the
+   * field check (the turns and scores between them take no time in it).
+   */
+  function planLegs(doc, tank, models) {
+    const d = clone(doc);
+    normalizeHolds(d);
+    const legs = legsOf(d);
+    const start = d.waypoints[0];
+    let heading = start && Number.isFinite(start.headingDeg) ? start.headingDeg : 0;
+    const out = [];
+    for (let k = 0; k < legs.length; ++k) {
+      const sections = legSections(d, legs[k], k, departureHeading(d, legs[k], heading));
+      const result = planFor(tank, sections, models);
+      if (!result.ok) {
+        return { ok: false, error: legs.length > 1 ? `leg ${k + 1}, from point ${legs[k].first}: ${result.error}` : result.error,
+          legs: out, trajectory: new T.Trajectory() };
+      }
+      const samples = result.trajectory.samples;
+      heading = wrapHeading(samples[samples.length - 1].headingDeg);
+      out.push({ first: legs[k].first, last: legs[k].last, sections, trajectory: result.trajectory });
+    }
+    return { ok: true, error: '', legs: out, trajectory: joinTrajectories(out.map((l) => l.trajectory)) };
+  }
+
+  /** Trajectories end to end, as one to draw: each starts where the one before ended, 1ms on. */
+  function joinTrajectories(list) {
+    if (list.length === 1) return list[0];
+    const samples = [];
+    const starts = [];
+    let t0 = 0;
+    let s0 = 0;
+    let section0 = 0;
+    list.forEach((t, i) => {
+      const shift = i === 0 ? 0 : t0 + 1e-3;
+      for (const st of t.sectionStarts) starts.push(Object.assign({}, st, { tS: st.tS + shift, sIn: st.sIn + s0 }));
+      for (const s of t.samples) {
+        samples.push(Object.assign({}, s, { tS: s.tS + shift, sIn: s.sIn + s0, section: (s.section || 0) + section0 }));
+      }
+      t0 = samples[samples.length - 1].tS;
+      s0 = samples[samples.length - 1].sIn;
+      section0 += t.sectionCount();
+    });
+    return new T.Trajectory(samples, starts);
+  }
+
+  /** The legs without a plan: each after the first starting at its hold's turn, or its keyframe. */
+  function keyframeLegs(doc) {
+    // a new path, no points yet: nothing to drive
+    if (!doc.waypoints.length) return [];
+    const legs = legsOf(doc);
+    return legs.map((leg, k) => {
+      let heading = 0;
+      for (let i = leg.first; i >= 0; --i) {
+        if (Number.isFinite(doc.waypoints[i].headingDeg)) {
+          heading = doc.waypoints[i].headingDeg;
+          break;
+        }
+      }
+      return Object.assign({}, leg, { sections: legSections(doc, leg, k, departureHeading(doc, leg, heading)) });
+    });
+  }
+
+  // a point's actions done as the plan reaches it, then those it does standing still
+  // whether a point's lift waits for its turn in place (liftAfterTurn)
+  function liftsAfterTurn(w) {
+    return !!(w.lift && w.liftAfterTurn && Number.isFinite(w.turnToDeg));
+  }
+
+  function instantSteps(w, j) {
+    const out = [];
+    if (w.claw) out.push({ op: 'claw', j, closed: w.claw === 'close' });
+    if (w.autoClaw) out.push({ op: 'autoClaw', j, on: w.autoClaw === 'on' });
+    if (w.lift && !liftsAfterTurn(w)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
+    if (w.halfTurns > 0) out.push({ op: 'halfTurn', j, count: w.halfTurns });
+    return out;
+  }
+
+  // the point's wait, after its actions (and at the start after the half turns' wait)
+  function waitSteps(w, j) {
+    return w.waitMs > 0 ? [{ op: 'wait', j, ms: Math.round(w.waitMs) }] : [];
+  }
+
+  function holdSteps(w, j) {
+    const out = [];
+    if (Number.isFinite(w.turnToDeg)) {
+      const turn = { op: 'turn', j, headingDeg: w.turnToDeg };
+      if (w.turnMinVolts > 0) turn.minVolts = w.turnMinVolts;
+      out.push(turn);
+    }
+    if (liftsAfterTurn(w)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
+    if (w.score) out.push({ op: 'score', j });
+    return out;
+  }
+
+  /**
+   * How long the routine waits for the start's half turns to finish (halfturn::waitForTurn()): half
+   * a second a half turn and half a second more, then it drives anyway, so a jammed mechanism
+   * doesn't hold the routine up.
+   */
+  function halfTurnWaitMs(count) {
+    return 500 * (count + 1);
+  }
+
+  /**
+   * The routine, step by step, as Copy C++ writes it and the planner's Run drives it: setPose, the
+   * start's actions, then each leg (in the background when its points have actions, each after a
+   * waitUntilWaypoint() for it, numbered within the leg) and what its last point does standing
+   * still. The start's half turns finish before the robot moves (SL000155: it drove off while they
+   * turned); elsewhere it drives on while they turn. A turn the next leg starts from is chained
+   * (chain: true), and so is a leg that ends in a turn. Steps are { op: 'setPose' | 'claw' | 'lift' |
+   * 'halfTurn' | 'waitHalfTurn' | 'wait' | 'follow' | 'waitPoint' | 'waitMotion' | 'turn' | 'score' |
+   * 'loopStart' | 'loopEnd', ... }: a loop's legs, and what their points do, between its loopStart
+   * ({ count }) and loopEnd, and a lift there that climbs each time round carries perLoop.
+   */
+  function routineSteps(doc, legs) {
+    const w0 = doc.waypoints[0] || { xIn: 0, yIn: 0, headingDeg: 0 };
+    const steps = [{ op: 'setPose', xIn: w0.xIn, yIn: w0.yIn, headingDeg: Number.isFinite(w0.headingDeg) ? w0.headingDeg : 0 }];
+    if (!doc.waypoints.length) return steps;
+    steps.push(...instantSteps(w0, 0));
+    if (w0.halfTurns > 0) steps.push({ op: 'waitHalfTurn', j: 0, timeoutMs: halfTurnWaitMs(w0.halfTurns) });
+    steps.push(...waitSteps(w0, 0), ...holdSteps(w0, 0));
+    const loops = validLoops(doc);
+    let open = null;
+    legs.forEach((leg, k) => {
+      const starting = loops.find((l) => l.from === leg.first);
+      if (starting && !open) {
+        open = starting;
+        steps.push({ op: 'loopStart', count: starting.count, from: starting.from, to: starting.to,
+          liftPerLoop: starting.liftPerLoop });
+      }
+      const inner = [];
+      for (let j = leg.first + 1; j <= leg.last; ++j) {
+        const w = doc.waypoints[j];
+        if (instantSteps(w, j).length || waitSteps(w, j).length) inner.push(j);
+      }
+      if (!inner.length) {
+        steps.push({ op: 'follow', leg: k, async: false });
+      } else {
+        steps.push({ op: 'follow', leg: k, async: true });
+        for (const j of inner) {
+          // never reached (held up until the motion timed out): the rest isn't done either
+          const w = doc.waypoints[j];
+          steps.push({ op: 'waitPoint', leg: k, local: j - leg.first, j }, ...instantSteps(w, j), ...waitSteps(w, j));
+        }
+        steps.push({ op: 'waitMotion' });
+      }
+      if (leg.last > 0) steps.push(...holdSteps(doc.waypoints[leg.last], leg.last));
+      if (open && open.to === leg.last) {
+        steps.push({ op: 'loopEnd' });
+        open = null;
+      }
+    });
+    if (open) steps.push({ op: 'loopEnd' });
+    // the lifts inside a loop above the bottom climb each time round; one to the bottom stays
+    let climb = 0;
+    for (const step of steps) {
+      if (step.op === 'loopStart') climb = step.liftPerLoop || 0;
+      else if (step.op === 'loopEnd') climb = 0;
+      else if (climb && step.op === 'lift' && step.level > 0) step.perLoop = climb;
+    }
+    // a turn the next leg drives on from is chained (Options::chain): it ends within 5 degrees, still
+    // turning, and the trajectory takes the rest out as it pulls away, instead of settling first
+    // (0.3s a turn on SL000174-179's). Before a score, or at the end, it settles. And a leg that
+    // ends in a turn is chained into it (TrajectoryFollowConfig::chain): within 3in it hands over
+    // still moving, whatever its heading, instead of holding the point (up to 1.2s before Triple
+    // Pin's last turn, SL000174-179)
+    steps.forEach((step, i) => {
+      if (step.op === 'turn') {
+        const next = steps.slice(i + 1).find((s) => s.op !== 'lift' && s.op !== 'loopStart');
+        if (next && next.op === 'follow') step.chain = true;
+      }
+      if (step.op === 'follow' && Number.isFinite(doc.waypoints[legs[step.leg].last].turnToDeg)) step.chain = true;
+    });
+    return steps;
   }
 
   /** Every action on the path, as Copy C++ writes them: by point, then ACTIONS' order. */
@@ -265,10 +689,30 @@
     return out;
   }
 
-  /** What waypoint w has the claw do, as short labels for the field. */
-  function actionLabels(w) {
-    return ACTIONS.filter((action) => w[action.field] === action.value).map((action) => action.label);
+  function liftLabel(lift) {
+    if (lift.level === 0) return 'the bottom';
+    const goal = LIFT_GOALS.find((g) => g.goal === lift.goal);
+    return `${goal ? goal.label : lift.goal} L${lift.level}`;
   }
+
+  /** What waypoint w does, as short labels for the field. */
+  function actionLabels(w) {
+    const labels = ACTIONS.filter((action) => w[action.field] === action.value).map((action) => action.label);
+    if (w.autoClaw) labels.push(`autoClaw ${w.autoClaw}`);
+    const liftText = w.lift ? (w.lift.level === 0 ? 'lift down' : `lift ${liftLabel(w.lift)}`) : '';
+    if (w.lift && !liftsAfterTurn(w)) labels.push(liftText);
+    if (w.halfTurns > 0) labels.push(w.halfTurns === 1 ? 'half turn' : `${w.halfTurns} half turns`);
+    if (w.waitMs > 0) labels.push(`wait ${num(w.waitMs)} ms`);
+    if (Number.isFinite(w.turnToDeg)) labels.push(`turn to ${num(w.turnToDeg)}°${w.turnMinVolts > 0 ? ` at ${num(w.turnMinVolts)}V+` : ''}`);
+    if (liftsAfterTurn(w)) labels.push(`then ${liftText}`);
+    if (w.score) labels.push('score');
+    if (w.loop) {
+      const climb = loopClimb(w.loop);
+      labels.push(`loop to ${w.loop.from} ×${w.loop.count}, lifts ${climb > 0 ? '+' : ''}${climb} a loop`);
+    }
+    return labels;
+  }
+
 
   // --- C++ out --------------------------------------------------------------------------------
 
@@ -310,6 +754,15 @@
     return fields.length ? `{${fields.join(', ')}}` : '';
   }
 
+  // a lift's level in the routine: in a loop, climbing perLoop each time round (i)
+  function liftLevelCpp(step) {
+    const p = step.perLoop || 0;
+    if (!p) return String(step.level);
+    if (p === 1) return `${step.level} + i`;
+    if (p === -1) return `${step.level} - i`;
+    return p > 0 ? `${step.level} + ${p} * i` : `${step.level} - ${-p} * i`;
+  }
+
   /**
    * The chain as C++ to paste into autons.cpp, and a routine that drives it
    * from its first point. `about` is the comment's description of the plan,
@@ -318,45 +771,88 @@
    * one as the plan reaches its point (waitUntilWaypoint()), stopping there if
    * the plan never does, so the claw doesn't open short of the goal.
    */
-  function toCpp(doc, about = '') {
-    const name = identifier(doc.name);
-    const lines = [`// Sapphire Sim path "${doc.name}"${about ? `: ${about}` : ''}`,
-      `const std::vector<sapphirelib::motion::TrajectorySection> ${name}{`];
-    const sections = toSections(doc);
-    sections.forEach((section) => {
-      const open = '    {.waypoints = {';
-      const pad = ' '.repeat(open.length);
-      const points = section.waypoints.map(waypointLiteral);
-      const body = [`${open}${points.join(`,\n${pad}`)}}`];
-      const constraints = constraintsLiteral(section.constraints);
-      if (constraints) body.push(`     .constraints = ${constraints}`);
-      if (section.stopAtEnd) body.push('     .stopAtEnd = true');
-      if (section.direction !== 'automatic') body.push(`     .direction = ${kDirectionEnum}::${section.direction}`);
-      lines.push(`${body.join(',\n')}},`);
+  function toCpp(doc, about = '', planned = null) {
+    const d = clone(doc);
+    normalizeHolds(d);
+    const base = identifier(d.name);
+    // the legs as planned (each later one starting the way the robot arrived), else by keyframes
+    const legs = planned && planned.ok && planned.legs.length ? planned.legs : keyframeLegs(d);
+    const names = legs.map((_, k) => (k === 0 ? base : `${base}${k + 1}`));
+    const lines = [`// Sapphire Sim path "${d.name}"${about ? `: ${about}` : ''}`];
+    legs.forEach((leg, k) => {
+      if (k > 0) lines.push(`// leg ${k + 1}, from point ${leg.first}`);
+      lines.push(`const std::vector<sapphirelib::motion::TrajectorySection> ${names[k]}{`);
+      leg.sections.forEach((section) => {
+        const open = '    {.waypoints = {';
+        const pad = ' '.repeat(open.length);
+        const points = section.waypoints.map(waypointLiteral);
+        const body = [`${open}${points.join(`,\n${pad}`)}}`];
+        const constraints = constraintsLiteral(section.constraints);
+        if (constraints) body.push(`     .constraints = ${constraints}`);
+        if (section.stopAtEnd) body.push('     .stopAtEnd = true');
+        if (section.direction && section.direction !== 'automatic') {
+          body.push(`     .direction = ${kDirectionEnum}::${section.direction}`);
+        }
+        lines.push(`${body.join(',\n')}},`);
+      });
+      lines.push('};');
     });
-    lines.push('};');
 
-    const routine = routineName(doc.name);
-    const first = doc.waypoints[0] || { xIn: 0, yIn: 0 };
-    const heading = first.headingDeg !== undefined && first.headingDeg !== null ? first.headingDeg : 0;
-    lines.push('', `// in registerAutons(): selector.addRoutine("${doc.name}", &${routine});`, `void ${routine}() {`,
-      `    setPose(${num(first.xIn)}, ${num(first.yIn)}, ${num(heading)});`);
-    const actions = actionsOf(doc);
-    if (actions.length) {
-      lines.push(`    runAsync([] { followTrajectory(${name}); });`);
-      let at = -1;
-      for (const { waypoint, action } of actions) {
-        // never reached (held up until the motion timed out): the rest isn't done either
-        if (waypoint !== at) lines.push(`    if (!waitUntilWaypoint(${waypoint})) return;`);
-        at = waypoint;
-        lines.push(`    macros::${action.call}(${action.arg});`);
+    const routine = routineName(d.name);
+    lines.push('', `// in registerAutons(): selector.addRoutine("${d.name}", &${routine});`);
+    if (hasRoutineActions(d) || legs.length > 1) {
+      // what each point does, for Paste C++ to read back whole; scoreOnGoal() is autons.cpp's
+      const points = {};
+      d.waypoints.forEach((w, j) => {
+        const fields = {};
+        for (const field of POINT_FIELDS) if (w[field] !== undefined) fields[field] = w[field];
+        if (Object.keys(fields).length) points[j] = fields;
+      });
+      lines.push(`// Sapphire Paths points: ${JSON.stringify({ legs: names, points })}`);
+    }
+    lines.push(`void ${routine}() {`);
+    // a loop's body goes inside its for, a level in
+    let inLoop = false;
+    const emit = (line) => lines.push(inLoop ? `    ${line}` : line);
+    for (const step of routineSteps(d, legs)) {
+      switch (step.op) {
+        case 'setPose': emit(`    setPose(${num(step.xIn)}, ${num(step.yIn)}, ${num(step.headingDeg)});`); break;
+        case 'claw': emit(`    macros::setClawClosed(${step.closed});`); break;
+        case 'autoClaw': emit(`    macros::setAutoClaw(${step.on});`); break;
+        case 'lift': emit(`    macros::setLiftLevel(macros::Goal::${step.goal}, ${liftLevelCpp(step)});`); break;
+        case 'loopStart':
+          emit(`    for (int i = 0; i < ${step.count}; i++) {`);
+          inLoop = true;
+          break;
+        case 'loopEnd':
+          inLoop = false;
+          emit('    }');
+          break;
+        case 'halfTurn': emit(`    halfturn::turn(${step.count});`); break;
+        case 'waitHalfTurn': emit(`    halfturn::waitForTurn(${step.timeoutMs});`); break;
+        case 'wait': emit(`    pros::delay(${step.ms});`); break;
+        case 'follow': {
+          const call = `followTrajectory(${names[step.leg]}${step.chain ? ', {.chain = true}' : ''})`;
+          emit(step.async ? `    runAsync([] { ${call}; });` : `    ${call};`);
+          break;
+        }
+        case 'waitPoint': emit(`    if (!waitUntilWaypoint(${step.local})) return;`); break;
+        case 'waitMotion': emit('    waitForMotion();'); break;
+        case 'turn': emit(`    turnTo(${num(step.headingDeg)}${turnOptionsCpp(step)});`); break;
+        case 'score': emit('    scoreOnGoal();'); break;
+        default: break;
       }
-      lines.push('    waitForMotion();');
-    } else {
-      lines.push(`    followTrajectory(${name});`);
     }
     lines.push('}');
     return lines.join('\n');
+  }
+
+  // a turn step's Options for turnTo(), or '' for none
+  function turnOptionsCpp(step) {
+    const fields = [];
+    if (step.chain) fields.push('.chain = true');
+    if (step.minVolts > 0) fields.push(`.minVolts = ${num(step.minVolts)}`);
+    return fields.length ? `, {${fields.join(', ')}}` : '';
   }
 
   // --- C++ in ---------------------------------------------------------------------------------
@@ -476,7 +972,11 @@
    * Returns { ok, error, docs, warning? }.
    */
   function parseCppAll(text) {
+    // a path Copy C++ wrote with legs or more than the claw: its points line says which constants
+    // are its legs, in order, and what each point does
+    const marker = /\/\/\s*Sapphire Paths points:\s*(\{.*\})\s*$/m.exec(String(text));
     const source = String(text).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+    if (marker) return parseLegs(source, marker[1]);
     const found = [];
     for (const match of source.matchAll(/\bk[A-Za-z0-9_]+\s*\{/g)) {
       const parsed = parseCpp(source.slice(match.index), { actions: false });
@@ -489,6 +989,43 @@
     // one path whose actions can't be read, the rest of a whole file (autons.cpp's other
     // routines) after it: the path alone, saying why its actions didn't come in
     return { ok: true, error: '', docs: [found[0].doc], warning: `its claw actions weren't read: ${one.error}` };
+  }
+
+  /** parseCppAll() for a path with a points line: its legs joined into one path, its actions on. */
+  function parseLegs(source, json) {
+    let meta;
+    try {
+      meta = JSON.parse(json);
+    } catch (error) {
+      return { ok: false, error: `its Sapphire Paths points line isn't readable (${error.message})`, docs: [] };
+    }
+    const legs = [];
+    for (const name of meta.legs || []) {
+      const at = source.search(new RegExp(`\\b${name}\\s*\\{`));
+      if (at < 0) return { ok: false, error: `no ${name}, its leg ${legs.length + 1}`, docs: [] };
+      const parsed = parseCpp(source.slice(at), { actions: false });
+      if (!parsed.ok) return { ok: false, error: `${name}: ${parsed.error}`, docs: [] };
+      legs.push(parsed.doc);
+    }
+    if (!legs.length) return { ok: false, error: 'its Sapphire Paths points line names no legs', docs: [] };
+    // each leg after the first starts at the last one's end, where the robot stopped: that point
+    // once, a stop at the junction
+    const doc = clone(legs[0]);
+    for (const next of legs.slice(1)) {
+      const junction = doc.waypoints.length - 1;
+      doc.sections[doc.sections.length - 1].stopAtEnd = true;
+      doc.breaks.push(junction);
+      doc.waypoints.push(...clone(next.waypoints.slice(1)));
+      for (const b of next.breaks) doc.breaks.push(b + junction);
+      doc.sections.push(...clone(next.sections));
+    }
+    for (const [j, fields] of Object.entries(meta.points || {})) {
+      const w = doc.waypoints[Number(j)];
+      if (!w) return { ok: false, error: `its points line has point ${j}, which the path doesn't`, docs: [] };
+      for (const field of POINT_FIELDS) if (fields[field] !== undefined) w[field] = fields[field];
+    }
+    normalizeHolds(doc);
+    return { ok: true, error: '', docs: [doc] };
   }
 
   // --- The robot's logged models ---------------------------------------------------------------
@@ -521,14 +1058,19 @@
   // --- Against the field ------------------------------------------------------------------------
 
   /**
-   * What the tab says about a path on Override's field: where it starts against SG1, and what a
-   * widthIn × lengthIn footprint runs into along the plan (field.planHits()). { text, warn, hits },
-   * with hits for drawing; text is '' for a path with no points.
+   * What the tab says about a path on Override's field: where it starts against SG1, and what the
+   * robot's footprint runs into along the plan (field.planHits()). { text, warn, hits }, with hits
+   * for drawing; text is '' for a path with no points. fieldCheckText(doc, plan, shape, field) with
+   * a field.robotShape() (the goal aligner's notch and all), or (doc, plan, widthIn, lengthIn,
+   * field) for a plain box.
    */
-  function fieldCheckText(doc, plan, widthIn, lengthIn, field) {
+  function fieldCheckText(doc, plan, ...rest) {
     if (!doc.waypoints.length) return { text: '', warn: false, hits: [] };
+    const box = typeof rest[0] !== 'object';
+    const shape = box ? F.robotShape({ robotWidthIn: rest[0], robotLengthIn: rest[1] }) : rest[0];
+    const field = box ? rest[2] : rest[1];
     const first = doc.waypoints[0];
-    const start = F.startCheck({ xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg || 0 }, widthIn, lengthIn, field);
+    const start = F.startCheck({ xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg || 0 }, shape, field);
     const parts = [];
     const problems = [];
     if (start.side) {
@@ -542,11 +1084,13 @@
     if (start.oversize) parts.push('SG1: it\'s bigger than 18 × 18 in.');
     let hits = [];
     if (plan && plan.ok) {
-      hits = F.planHits(plan.trajectory.samples, widthIn, lengthIn, field);
+      hits = F.planHits(plan.trajectory.samples, shape, field);
       parts.push(hits.length ? `Runs into ${hits.map((h) => `the ${h.name} at ${h.tS.toFixed(2)} s`).join(', ')}.`
         : 'Clear of the Goals, Loaders and walls.');
     }
-    return { text: parts.join(' '), warn: problems.length > 0 || start.oversize || hits.length > 0, hits };
+    const loopIssues = loopProblems(doc, plan);
+    if (loopIssues.length) parts.push(`Loops: ${loopIssues.join('; ')}.`);
+    return { text: parts.join(' '), warn: problems.length > 0 || start.oversize || hits.length > 0 || loopIssues.length > 0, hits };
   }
 
   // --- The planner's panels (browser only) ----------------------------------------------------
@@ -575,6 +1119,8 @@
       planDirty: true,
       // fieldCheckText() of the plan: what it says under it, and what the field draws in red
       fieldCheck: { text: '', warn: false, hits: [] },
+      // what Seat in aligner last did, under the selected point's actions
+      seatNote: null,
       drag: null,
       active: false,
     };
@@ -586,29 +1132,59 @@
       return fieldModel;
     }
 
-    /** The robot's footprint, from the last visit; the simulated robot takes it too. */
+    // the robot's shape, as the world's settings hold it (field.robotShape()): the stored name, the
+    // input, and the range a value must be in, given the rest of the shape
+    const ROBOT_FIELDS = [
+      ['widthIn', 'robotWidthIn', 'path-robot-width', () => [6, 24]],
+      ['lengthIn', 'robotLengthIn', 'path-robot-length', () => [6, 24]],
+      ['frontIn', 'robotFrontIn', 'path-robot-front', (w) => [0, w.robotLengthIn]],
+      ['alignerWidthIn', 'alignerWidthIn', 'path-aligner-width', (w) => [0, w.robotWidthIn]],
+      ['alignerDepthIn', 'alignerDepthIn', 'path-aligner-depth', (w) => [0, w.robotLengthIn]],
+    ];
+
+    /** The robot's shape, from the last visit; the simulated robot takes it too. */
     function loadRobot() {
       try {
         const stored = JSON.parse(localStorage.getItem(kRobotStorageKey) || 'null');
         if (stored && stored.widthIn > 0 && stored.lengthIn > 0) {
-          ctx.options.world.robotWidthIn = stored.widthIn;
-          ctx.options.world.robotLengthIn = stored.lengthIn;
+          for (const [name, key] of ROBOT_FIELDS) {
+            if (Number.isFinite(stored[name])) ctx.options.world[key] = stored[name];
+          }
         }
       } catch (error) {
-        // no storage: the default footprint
+        // no storage: the default shape
       }
-      $('path-robot-width').value = String(ctx.options.world.robotWidthIn);
-      $('path-robot-length').value = String(ctx.options.world.robotLengthIn);
+      showRobot();
+    }
+
+    function showRobot() {
+      const shape = F.robotShape(ctx.options.world);
+      for (const [name, , id] of ROBOT_FIELDS) {
+        if ($(id)) $(id).value = String(Math.round(shape[name] * 100) / 100);
+      }
     }
 
     function setRobot(key, value) {
-      if (!(value >= 6 && value <= 24)) return;
+      const [, , , range] = ROBOT_FIELDS.find((f) => f[1] === key);
+      const [lo, hi] = range(ctx.options.world);
+      if (!(value >= lo && value <= hi)) {
+        showRobot();
+        return;
+      }
+      // the front edge stays where it was on a centered robot whose length changes
+      if (key === 'robotLengthIn' && !Number.isFinite(ctx.options.world.robotFrontIn)) {
+        ctx.options.world.robotFrontIn = ctx.options.world.robotLengthIn / 2 + (value - ctx.options.world.robotLengthIn) / 2;
+      }
       ctx.options.world[key] = value;
+      const shape = F.robotShape(ctx.options.world);
       try {
-        localStorage.setItem(kRobotStorageKey, JSON.stringify({ widthIn: ctx.options.world.robotWidthIn, lengthIn: ctx.options.world.robotLengthIn }));
+        const stored = {};
+        for (const [name] of ROBOT_FIELDS) stored[name] = shape[name];
+        localStorage.setItem(kRobotStorageKey, JSON.stringify(stored));
       } catch (error) {
         // it just won't be remembered
       }
+      showRobot();
       state.planDirty = true;
       replan();
     }
@@ -716,6 +1292,8 @@
     }
 
     function changed({ list = true } = {}) {
+      // a point that turns or scores keeps ending a section that stops
+      normalizeHolds(doc());
       state.planDirty = true;
       save();
       if (list) renderAll();
@@ -728,10 +1306,10 @@
       state.planDirty = false;
       state.planTank = isTank();
       const d = doc();
-      state.plan = d.waypoints.length >= 2 ? planFor(isTank(), toSections(d), models())
-        : { ok: false, error: 'click the field to add points (at least 2)', trajectory: new T.Trajectory() };
+      state.plan = d.waypoints.length >= 2 ? planLegs(d, isTank(), models())
+        : { ok: false, error: 'click the field to add points (at least 2)', legs: [], trajectory: new T.Trajectory() };
       const w = ctx.options.world;
-      state.fieldCheck = fieldCheckText(d, state.plan, w.robotWidthIn, w.robotLengthIn, field());
+      state.fieldCheck = fieldCheckText(d, state.plan, F.robotShape(w), field());
       renderPlan();
       return state.plan;
     }
@@ -809,23 +1387,189 @@
       const w = d.waypoints[j];
       const box = $('path-point-actions');
       if (!w) {
-        box.replaceChildren(el('span', { class: 'hint', text: 'Select a point to have the claw open or close as the robot reaches it.' }));
+        box.replaceChildren(el('span', { class: 'hint',
+          text: 'Select a point to set what the claw, the lift and the half-turn motor do there, or to turn or score there.' }));
         return;
       }
-      box.replaceChildren(el('strong', { text: `Point ${j}` }), ...MECHANISMS.map(([field, label]) => {
+      // a change to what the point does; one that makes it a hold makes it a stop too
+      const set = (field, value) => {
+        setAction(d, j, field, value);
+        const stopped = normalizeHolds(d);
+        state.seatNote = stopped.includes(j) ? { j, warn: false,
+          text: `Point ${j} now ends a section that stops there: the robot turns and scores standing still, then drives on.` } : null;
+        changed();
+      };
+      const claws = MECHANISMS.map(([field, label]) => {
         const select = el('select', {
           class: w[field] ? 'mech-select set' : 'mech-select',
-          title: `What the ${field} does as the robot reaches point ${j} (waitUntilWaypoint(${j}) in the routine Copy C++ writes)`,
+          title: `What the ${field} does as the robot reaches point ${j} (waitUntilWaypoint() in the routine Copy C++ writes)`,
           'aria-label': `Point ${j} ${field}`,
         }, [el('option', { value: '', text: '—' }),
           ...ACTIONS.filter((a) => a.field === field).map((a) => el('option', { value: a.value, text: a.value }))]);
         select.value = w[field] || '';
-        select.addEventListener('change', () => {
-          setAction(d, j, field, select.value || null);
-          changed();
-        });
+        select.addEventListener('change', () => set(field, select.value || null));
         return el('label', { class: 'inline' }, [label, select]);
-      }));
+      });
+      // autoClaw: on to grab the next Pin it drives into, off to stop (macros::setAutoClaw())
+      const autoClaw = el('select', {
+        class: w.autoClaw ? 'mech-select set' : 'mech-select', 'aria-label': `Point ${j} autoClaw`,
+        title: `autoClaw from point ${j} on: the claw shuts on the next Pin by itself, the lift sent down to pick it up ` +
+          '(macros::setAutoClaw()). The claw has to be open and empty: score or open it before. The path sets the speed: ' +
+          'slow the section onto the Pin',
+      }, [el('option', { value: '', text: '—' }), el('option', { value: 'on', text: 'on' }), el('option', { value: 'off', text: 'off' })]);
+      autoClaw.value = w.autoClaw || '';
+      autoClaw.addEventListener('change', () => set('autoClaw', autoClaw.value || null));
+      // the lift: every goal's levels in one list (macros::setLiftLevel())
+      const lift = el('select', {
+        class: w.lift ? 'mech-select set' : 'mech-select', 'aria-label': `Point ${j} lift`,
+        title: `Where the lift goes as the robot reaches point ${j}: macros::setLiftLevel()`,
+      }, [el('option', { value: '', text: '—' }), el('option', { value: 'alliance:0', text: 'bottom' }),
+        ...LIFT_GOALS.flatMap((g) => Array.from({ length: g.top },
+          (_, i) => el('option', { value: `${g.goal}:${i + 1}`, text: `${g.label} L${i + 1}` })))]);
+      lift.value = w.lift ? (w.lift.level === 0 ? 'alliance:0' : `${w.lift.goal}:${w.lift.level}`) : '';
+      lift.addEventListener('change', () => {
+        if (!lift.value) {
+          set('lift', null);
+          return;
+        }
+        const [goal, level] = lift.value.split(':');
+        set('lift', { goal, level: Number(level) });
+      });
+      const halfTurns = numberInput(w.halfTurns || 0, 1, (v) => set('halfTurns', Math.max(0, Math.min(20, Math.round(v)))), {
+        min: 0, max: 20, 'aria-label': `Point ${j} half turns`,
+        title: j === 0
+          ? 'Half turns of the half-turn motor (Y\'s, port 4) at the start: halfturn::turn(), then halfturn::waitForTurn(), so the robot drives off once they finish. Not in the simulator'
+          : `Half turns of the half-turn motor (Y's, port 4) as the robot reaches point ${j}: halfturn::turn(), driving on while they turn. Not in the simulator`,
+      });
+      const waitMs = numberInput(w.waitMs > 0 ? w.waitMs : '', 50,
+        (v) => set('waitMs', Number.isFinite(v) ? Math.max(0, Math.min(15000, Math.round(v))) : null), {
+          min: 0, max: 15000, placeholder: '0', 'aria-label': `Point ${j} wait`,
+          title: j === 0
+            ? 'Wait this long at the start before driving off, after the half turns finish: pros::delay()'
+            : `Wait this long after point ${j}'s actions before the routine goes on: pros::delay(). Partway through a leg the robot keeps driving meanwhile`,
+        });
+      // a loop: back to an earlier point, so many times round; a lift in one can climb each time
+      const loopWith = (fields) => {
+        const loop = Object.assign({ from: w.loop.from, count: w.loop.count },
+          Number.isFinite(w.loop.liftPerLoop) ? { liftPerLoop: w.loop.liftPerLoop } : {}, fields);
+        // the default, 1, isn't written out
+        if (loop.liftPerLoop === 1) delete loop.liftPerLoop;
+        set('loop', loop);
+      };
+      const perLoop = numberInput(w.loop ? loopClimb(w.loop) : '', 1, (v) => {
+        if (w.loop) loopWith({ liftPerLoop: Math.max(-6, Math.min(6, Math.round(v))) });
+      }, { disabled: !w.loop, min: -6, max: 6, placeholder: '0', 'aria-label': `Point ${j} loop lift climb`,
+        title: 'Levels every lift in this loop climbs each time round: setLiftLevel(goal, level + i), so the scores stack up (1 by default; 0 for the same level every time). A lift to the bottom stays at the bottom' });
+      const loopFrom = el('input', { type: 'number', step: 1, min: 0, max: Math.max(0, j - 1), class: 'num-input', placeholder: '—',
+        value: w.loop ? String(w.loop.from) : '', disabled: j === 0, 'aria-label': `Point ${j} loops back to`,
+        title: `Once point ${j}'s actions are done, go back to just after this earlier point and drive the stretch again: a for loop in the routine. Put point ${j} where that point is, facing the same way. Blank for no loop` });
+      loopFrom.addEventListener('change', () => {
+        const v = loopFrom.value === '' ? NaN : Math.round(Number(loopFrom.value));
+        set('loop', Number.isFinite(v) && v >= 0 && v < j
+          ? Object.assign({ from: v, count: w.loop ? w.loop.count : 2 }, w.loop && Number.isFinite(w.loop.liftPerLoop) ? { liftPerLoop: w.loop.liftPerLoop } : {})
+          : null);
+      });
+      const loopCount = numberInput(w.loop ? w.loop.count : '', 1, (v) => {
+        if (w.loop) loopWith({ count: Math.max(2, Math.min(kMaxLoopCount, Math.round(v))) });
+      }, { disabled: !w.loop, min: 2, max: kMaxLoopCount, 'aria-label': `Point ${j} loop count`,
+        title: 'How many times the loop is driven in all, the first included' });
+      // what it does standing still: a turn in place, then a score
+      const turning = Number.isFinite(w.turnToDeg);
+      const turnCheck = el('input', { type: 'checkbox', 'aria-label': `Point ${j} turns in place`,
+        title: `Turn in place at point ${j} before driving on: turnTo(), chained into the next leg (it ends within 5°, still turning)` });
+      turnCheck.checked = turning;
+      turnCheck.addEventListener('change', () => set('turnToDeg', turnCheck.checked ? Math.round(headingAtPoint(j)) : null));
+      const turnTo = numberInput(turning ? w.turnToDeg : '', 1, (v) => set('turnToDeg', wrapHeading(v)), {
+        disabled: !turning, 'aria-label': `Point ${j} turn to heading`, title: 'The heading to turn to, degrees clockwise from +y',
+      });
+      const turnMin = numberInput(turning && w.turnMinVolts > 0 ? w.turnMinVolts : '', 0.5,
+        (v) => set('turnMinVolts', Number.isFinite(v) ? Math.max(0, Math.min(12, v)) : null), {
+          disabled: !turning, min: 0, max: 12, placeholder: '0', 'aria-label': `Point ${j} turn least volts`,
+          title: 'The least volts the turn drives with until it first gets within its threshold (Options::minVolts): it keeps its speed instead of slowing to a crawl near the end. Blank or 0 slows down as the PID does',
+        });
+      const liftAfter = el('input', { type: 'checkbox', 'aria-label': `Point ${j} lifts after the turn`,
+        title: `Move the lift after the turn in place, before the robot drives on, instead of as it reaches point ${j}. Needs a turn and a lift here` });
+      liftAfter.checked = !!w.liftAfterTurn;
+      liftAfter.disabled = !(turning && w.lift);
+      liftAfter.addEventListener('change', () => set('liftAfterTurn', liftAfter.checked));
+      const score = el('input', { type: 'checkbox', 'aria-label': `Point ${j} scores`,
+        title: `Score at point ${j}, standing still: autons.cpp's scoreOnGoal(), the dip and let go from the lift's level` });
+      score.checked = !!w.score;
+      score.addEventListener('change', () => set('score', score.checked));
+      box.replaceChildren(
+        el('div', { class: 'point-row' }, [el('strong', { text: `Point ${j}` }), ...claws,
+          el('label', { class: 'inline' }, ['AutoClaw', autoClaw]), el('label', { class: 'inline' }, ['Lift', lift]),
+          el('label', { class: 'inline' }, ['Half turns', halfTurns]), el('label', { class: 'inline' }, ['Wait', waitMs, 'ms'])]),
+        el('div', { class: 'point-row' }, [el('label', { class: 'inline' }, [turnCheck, 'Turn to', turnTo, '°']),
+          el('label', { class: 'inline' }, ['at least', turnMin, 'V']),
+          el('label', { class: 'inline' }, [liftAfter, 'Lift after']),
+          el('label', { class: 'inline' }, [score, 'Score'])]),
+        el('div', { class: 'point-row' }, [el('label', { class: 'inline' }, ['Loop back to point', loopFrom]),
+          el('label', { class: 'inline' }, ['×', loopCount]),
+          el('label', { class: 'inline' }, ['lifts', perLoop, 'levels higher each time'])]));
+      if (F.robotShape(ctx.options.world).alignerWidthIn > 0) {
+        box.append(el('button', {
+          class: 'btn', type: 'button', text: 'Seat in aligner',
+          title: 'Move this point so the nearest Goal, Pin or Cup ahead of it sits in the goal aligner, on the robot\'s centerline, facing the way the robot faces here',
+          onclick: () => seatSelected(),
+        }));
+      }
+      if (autoClawWithoutOpenClaw(d, j)) {
+        box.append(el('p', { class: 'result warn', text: `The claw is still shut on the preload here (autonomous grabs it ` +
+          `before the routine), and autoClaw only grabs with the claw open and empty: score it, or set Claw: open, at or ` +
+          `before point ${j}.` }));
+      }
+      if (state.seatNote && state.seatNote.j === j) {
+        box.append(el('p', { class: state.seatNote.warn ? 'result warn' : 'result', text: state.seatNote.text }));
+      }
+    }
+
+    /** Where the robot faces at point j: its own heading, else the plan's there. */
+    function headingAtPoint(j) {
+      const w = doc().waypoints[j];
+      if (w.headingDeg !== null && w.headingDeg !== undefined) return w.headingDeg;
+      const plan = state.plan;
+      if (plan && plan.ok) {
+        let best = null;
+        for (const s of plan.trajectory.samples) {
+          const d = Math.hypot(s.xIn - w.xIn, s.yIn - w.yIn);
+          if (!best || d < best.d) best = { d, headingDeg: s.headingDeg };
+        }
+        if (best) return ((best.headingDeg % 360) + 360) % 360;
+      }
+      return plannedHeadingAt(j);
+    }
+
+    /**
+     * Seat in aligner: the selected point moved so the nearest Goal, Pin or Cup to its aligner sits
+     * in it (field.seatPose()), facing the way the robot faces there, which the point then keeps.
+     */
+    function seatSelected() {
+      const d = doc();
+      const j = state.selected;
+      const w = d.waypoints[j];
+      if (!w) return;
+      const shape = F.robotShape(ctx.options.world);
+      const heading = Math.round(headingAtPoint(j) * 10) / 10;
+      const a = heading * Math.PI / 180;
+      const reach = shape.frontIn - shape.alignerDepthIn / 2;
+      const ax = w.xIn + reach * Math.sin(a);
+      const ay = w.yIn + reach * Math.cos(a);
+      const nearest = F.seatables(field())
+        .map((o) => ({ o, d: Math.hypot(o.xIn - ax, o.yIn - ay) }))
+        .sort((p, q) => p.d - q.d)[0];
+      if (!nearest || nearest.d > kSeatReachIn) {
+        state.seatNote = { j, warn: true, text: `Nothing within ${kSeatReachIn} in of point ${j}'s aligner: drag it nearer, or turn it to face one.` };
+        renderPointActions();
+        return;
+      }
+      const seat = F.seatPose(nearest.o, heading, shape);
+      // a hair further back, so rounding to hundredths never leaves it touching
+      w.xIn = Math.round((seat.xIn - kSeatClearIn * Math.sin(a)) * 100) / 100;
+      w.yIn = Math.round((seat.yIn - kSeatClearIn * Math.cos(a)) * 100) / 100;
+      w.headingDeg = heading;
+      state.seatNote = { j, warn: false, text: `Point ${j} seats the ${nearest.o.name}: its middle ${fmt(seat.aheadIn, 2)} in ahead of the tracking center, the robot facing ${fmt(heading, 1)}°.` };
+      changed();
     }
 
     function renderSections() {
@@ -865,9 +1609,11 @@
             return button;
           }));
         const isLast = k === d.sections.length - 1;
-        const stop = el('input', { type: 'checkbox' });
-        stop.checked = isLast || section.stopAtEnd;
-        stop.disabled = isLast;
+        // a point that turns or scores ends a section that stops: the robot does it standing still
+        const holds = !isLast && isHold(d.waypoints[last]);
+        const stop = el('input', { type: 'checkbox', title: holds ? `Point ${last} turns or scores: the robot stops there` : null });
+        stop.checked = isLast || holds || section.stopAtEnd;
+        stop.disabled = isLast || holds;
         stop.addEventListener('change', () => { section.stopAtEnd = stop.checked; changed(); });
         return el('div', { class: 'section-card' }, [
           el('header', {}, [swatch, el('strong', { text: `Section ${k}` }), el('span', { class: 'hint', text: `points ${first}–${last}` }),
@@ -907,6 +1653,17 @@
       status.hidden = false;
       status.className = 'result';
       status.textContent = `${fmt(t.durationS(), 2)} s over ${fmt(t.lengthIn(), 0)} in.`;
+      const looped = loopDrivingS(doc(), plan);
+      if (looped > 0) status.textContent += ` Loops drive ${fmt(looped, 2)} s more.`;
+      // the turns and scores between legs aren't in the plan's time: Run times them
+      const turns = doc().waypoints.filter((w) => Number.isFinite(w.turnToDeg)).length;
+      const scores = doc().waypoints.filter((w) => w.score).length;
+      if (turns || scores) {
+        const parts = [turns ? `${turns} turn${turns > 1 ? 's' : ''}` : '', scores ? `${scores} score${scores > 1 ? 's' : ''}` : '']
+          .filter(Boolean);
+        status.textContent += ` Plus ${parts.join(' and ')} standing still, in ${plan.legs.length} leg${plan.legs.length > 1 ? 's' : ''}` +
+          ' (Run times them).';
+      }
       const row = (label, text) => summary.append(el('span', { text: label }), el('span', { text }));
       if (t.sectionCount() > 1) {
         row('Sections start', Array.from({ length: t.sectionCount() }, (_, k) => `${k}: ${fmt(t.sectionStart(k).tS, 2)} s`).join('  '));
@@ -915,7 +1672,7 @@
       row('Top speed', `${fmt(peak('speedInPerS'), 1)} in/s`);
       row('Peaks', `fwd ${fmt(peak('forwardInPerS'), 0)}  strafe ${fmt(peak('strafeInPerS'), 0)} in/s  turn ${fmt(peak('omegaDegPerS'), 0)}°/s`);
       drawPlanChart(t);
-      $('path-code').textContent = toCpp(doc(), `${fmt(t.durationS(), 2)} s planned with ${modelsLabel()}`);
+      $('path-code').textContent = toCpp(doc(), `${fmt(t.durationS(), 2)} s planned with ${modelsLabel()}`, plan);
     }
 
     function drawPlanChart(trajectory) {
@@ -1108,9 +1865,14 @@
     /** What render.js draws over the field while the tab is open. */
     function editorView() {
       replan();
+      const w = doc().waypoints[state.selected];
       return {
         doc: doc(), plan: state.plan, selected: state.selected, handlePx: kHandlePx, sectionOf: (j) => sectionOf(doc(), j),
         hits: state.fieldCheck.hits,
+        // a point being dragged: render.js dims the rest to show the field under it
+        dragging: !!state.drag,
+        // the selected point's footprint, to see the aligner there
+        selectedPose: w ? { xIn: w.xIn, yIn: w.yIn, headingDeg: headingAtPoint(state.selected) } : null,
       };
     }
 
@@ -1151,32 +1913,29 @@
       mirrorDiagonal(doc());
       changed();
     });
-    for (const [id, key] of [['path-robot-width', 'robotWidthIn'], ['path-robot-length', 'robotLengthIn']]) {
-      $(id).addEventListener('change', (event) => setRobot(key, Number(event.target.value)));
+    for (const [, key, id] of ROBOT_FIELDS) {
+      if ($(id)) $(id).addEventListener('change', (event) => setRobot(key, Number(event.target.value)));
     }
     $('path-run-btn').addEventListener('click', () => {
       const plan = replan();
       if (!plan || !plan.ok) return;
-      const d = doc();
+      const d = clone(doc());
+      normalizeHolds(d);
       const first = d.waypoints[0];
-      const planned = models();
-      const sections = toSections(d);
       const tank = isTank();
       const last = plan.trajectory.samples[plan.trajectory.samples.length - 1];
+      const end = d.waypoints[d.waypoints.length - 1];
+      // the page drives the routine's steps (routineSteps()) as autons.cpp would: its legs planned
+      // and followed with the same models, as the robot plans with its TUNE.CFG's
       ctx.runPath({
         name: `Path: ${d.name}`,
         start: { xIn: first.xIn, yIn: first.yIn, headingDeg: first.headingDeg },
         world: { drive: tank ? 'tank' : 'holonomic' },
-        plannedS: plan.trajectory.durationS(),
-        end: { xIn: last.xIn, yIn: last.yIn, headingDeg: last.headingDeg },
-        *run(robot) {
-          robot.odometry.setPose(this.start);
-          // planned and followed with the same models, as the robot plans with its TUNE.CFG's
-          robot.drivetrain.setAxisModels(planned);
-          const result = planFor(tank, sections, planned);
-          if (!result.ok) return;
-          yield* robot.drivetrain.followTrajectory(result.trajectory);
-        },
+        plannedS: plan.trajectory.durationS() + loopDrivingS(d, plan),
+        end: { xIn: last.xIn, yIn: last.yIn, headingDeg: Number.isFinite(end.turnToDeg) ? end.turnToDeg : last.headingDeg },
+        models: models(),
+        legs: plan.legs.map((leg) => leg.sections),
+        steps: routineSteps(d, plan.legs),
       });
     });
     ctx.segmented($('path-models-seg'), (value) => {
@@ -1296,6 +2055,17 @@
     SECTION_COLORS,
     ACTIONS,
     DIRECTIONS,
+    LIFT_GOALS,
+    isHold,
+    autoClawWithoutOpenClaw,
+    normalizeHolds,
+    legsOf,
+    planLegs,
+    routineSteps,
+    loopsOf,
+    validLoops,
+    loopDrivingS,
+    loopProblems,
     emptyDoc,
     fromSections,
     toSections,

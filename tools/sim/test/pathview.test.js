@@ -307,6 +307,169 @@ test('a section\'s direction goes out as DriveDirection, comes back, flips on Re
   assert.match(P.planFor(true, P.toSections(clash), models).error, /without a stop/);
 });
 
+test('half turns at the start finish before the robot drives off; on the way it drives on', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -61.8, yIn: 0, headingDeg: 90 }, { xIn: -46, yIn: -17 },
+    { xIn: -30, yIn: -24 }] }], 'start turns');
+  P.setAction(doc, 0, 'claw', 'close');
+  P.setAction(doc, 0, 'halfTurns', 2);
+  P.setAction(doc, 1, 'halfTurns', 1);
+  const models = { forward: { kS: 1.0, kV: 0.2, kA: 0.045 }, turn: { kS: 0.6, kV: 0.045, kA: 0.0065 } };
+  const text = P.toCpp(doc, '', P.planLegs(doc, true, models));
+  assert.ok(text.endsWith([
+    'void startTurns() {',
+    '    setPose(-61.8, 0, 90);',
+    '    macros::setClawClosed(true);',
+    '    halfturn::turn(2);',
+    '    halfturn::waitForTurn(1500);',
+    '    runAsync([] { followTrajectory(kStartTurns); });',
+    '    if (!waitUntilWaypoint(1)) return;',
+    '    halfturn::turn(1);',
+    '    waitForMotion();',
+    '}',
+  ].join('\n')), text);
+  // the wait isn't a point's action: Paste C++ reads the same points back
+  const back = P.parseCppAll(text);
+  assert.ok(back.ok, back.error);
+  assert.equal(back.docs[0].waypoints[0].halfTurns, 2);
+  assert.equal(back.docs[0].waypoints[1].halfTurns, 1);
+});
+
+test('a point can lift, half turn, turn in place and score: holds cut the path into legs, and the C++ comes back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -36 },
+    { xIn: -48, yIn: -24 }, { xIn: -30, yIn: -24 }] }], 'score run');
+  P.setAction(doc, 1, 'lift', { goal: 'alliance', level: 2 });
+  P.setAction(doc, 1, 'halfTurns', 2);
+  P.setAction(doc, 2, 'turnToDeg', 90);
+  P.setAction(doc, 2, 'score', true);
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['lift ALLIANCE L2', '2 half turns']);
+  assert.deepEqual(P.actionLabels(doc.waypoints[2]), ['turn to 90°', 'score']);
+  // the hold at point 2 ends a section that stops there, and the path is two legs
+  assert.ok(P.isHold(doc.waypoints[2]) && !P.isHold(doc.waypoints[1]));
+  assert.deepEqual(P.normalizeHolds(doc), [2]);
+  assert.deepEqual(doc.breaks, [2]);
+  assert.equal(doc.sections[0].stopAtEnd, true);
+  assert.deepEqual(P.legsOf(doc).map((l) => [l.first, l.last]), [[0, 2], [2, 3]]);
+  // the second leg starts where the turn left the robot, facing 90, and drives straight east
+  const models = { forward: { kS: 1.0, kV: 0.2, kA: 0.045 }, turn: { kS: 0.6, kV: 0.045, kA: 0.0065 } };
+  const plan = P.planLegs(doc, true, models);
+  assert.ok(plan.ok, plan.error);
+  assert.deepEqual(plan.legs[1].sections[0].waypoints[0], { xIn: -48, yIn: -24, headingDeg: 90 });
+  assert.ok(plan.legs[1].trajectory.samples.every((s) => Math.abs(s.headingDeg - 90) < 1e-6));
+  const legTimes = plan.legs.reduce((sum, l) => sum + l.trajectory.durationS(), 0);
+  assert.ok(Math.abs(plan.trajectory.durationS() - legTimes - 1e-3) < 1e-9);
+
+  const text = P.toCpp(doc, '', plan);
+  assert.ok(text.includes('const std::vector<sapphirelib::motion::TrajectorySection> kScoreRun{'));
+  assert.ok(text.includes('const std::vector<sapphirelib::motion::TrajectorySection> kScoreRun2{\n' +
+    '    {.waypoints = {{.xIn = -48, .yIn = -24, .headingDeg = 90},'));
+  // the lift and the half turns on the way, the turn and the score standing still, then on. The leg
+  // ends in the turn, so it's chained into it; the last leg ends the routine, and stops
+  assert.ok(text.endsWith([
+    'void scoreRun() {',
+    '    setPose(-48, -60, 0);',
+    '    runAsync([] { followTrajectory(kScoreRun, {.chain = true}); });',
+    '    if (!waitUntilWaypoint(1)) return;',
+    '    macros::setLiftLevel(macros::Goal::alliance, 2);',
+    '    halfturn::turn(2);',
+    '    waitForMotion();',
+    '    turnTo(90);',
+    '    scoreOnGoal();',
+    '    followTrajectory(kScoreRun2);',
+    '}',
+  ].join('\n')), text);
+  // Paste C++ reads it back as one path, its points' actions on
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs.length, 1);
+  const back = parsed.docs[0];
+  assert.deepEqual(back.waypoints, doc.waypoints);
+  assert.deepEqual(back.breaks, doc.breaks);
+  assert.deepEqual(back.sections.map((s) => s.stopAtEnd), doc.sections.map((s) => s.stopAtEnd));
+  assert.equal(P.toCpp(back, '', P.planLegs(back, true, models)), text);
+
+  // a turn at the start turns before the first leg, which leaves facing it; the leg drives on from
+  // it, so it's chained. Before the score above it settles
+  const start = P.fromSections([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 24, yIn: 0 }] }], 'spin');
+  P.setAction(start, 0, 'turnToDeg', 90);
+  const spun = P.planLegs(start, true, models);
+  assert.ok(spun.ok, spun.error);
+  assert.equal(spun.legs.length, 1);
+  assert.equal(spun.legs[0].sections[0].waypoints[0].headingDeg, 90);
+  assert.ok(P.toCpp(start, '', spun).includes('    setPose(0, 0, 0);\n    turnTo(90, {.chain = true});\n    followTrajectory(kSpin);'));
+  // a turn can keep at least some volts (Options::minVolts), with or without the chain, and the
+  // points line carries it back in
+  P.setAction(start, 0, 'turnMinVolts', 5);
+  const strong = P.toCpp(start, '', spun);
+  assert.ok(strong.includes('    turnTo(90, {.chain = true, .minVolts = 5});'), strong);
+  const strongBack = P.parseCppAll(strong);
+  assert.ok(strongBack.ok, strongBack.error);
+  assert.equal(strongBack.docs[0].waypoints[0].turnMinVolts, 5);
+  P.setAction(doc, 2, 'turnMinVolts', 6.5);
+  const scored = P.toCpp(doc, '', plan);
+  assert.ok(scored.includes('    turnTo(90, {.minVolts = 6.5});\n    scoreOnGoal();'), scored);
+  const scoredBack = P.parseCppAll(scored).docs[0];
+  assert.equal(P.toCpp(scoredBack, '', P.planLegs(scoredBack, true, models)), scored);
+  // a turning point's lift can wait for the turn: after it, before the robot drives on, and the
+  // turn still chains into the leg
+  P.setAction(start, 0, 'lift', { goal: 'alliance', level: 3 });
+  P.setAction(start, 0, 'liftAfterTurn', true);
+  const lifted = P.toCpp(start, '', spun);
+  assert.ok(lifted.includes('    turnTo(90, {.chain = true, .minVolts = 5});\n' +
+    '    macros::setLiftLevel(macros::Goal::alliance, 3);\n    followTrajectory(kSpin);'), lifted);
+  assert.equal(P.parseCppAll(lifted).docs[0].waypoints[0].liftAfterTurn, true);
+  // without it the lift goes first, as the robot reaches the point
+  P.setAction(start, 0, 'liftAfterTurn', false);
+  assert.ok(P.toCpp(start, '', spun).includes('    macros::setLiftLevel(macros::Goal::alliance, 3);\n    turnTo(90'));
+  P.setAction(start, 0, 'liftAfterTurn', true);
+  P.setAction(start, 0, 'lift', null);
+  assert.equal(start.waypoints[0].liftAfterTurn, undefined);
+  // a wait: pros::delay() after the point's actions, read back from the points line, 0 for none
+  P.setAction(start, 0, 'waitMs', 500);
+  const waited = P.toCpp(start, '', spun);
+  assert.ok(waited.includes('    pros::delay(500);\n    turnTo(90'), waited);
+  assert.equal(P.parseCppAll(waited).docs[0].waypoints[0].waitMs, 500);
+  P.setAction(start, 0, 'waitMs', 0);
+  assert.equal(start.waypoints[0].waitMs, undefined);
+  // 0 is none, and a point that stops turning drops it
+  P.setAction(start, 0, 'turnMinVolts', 0);
+  assert.equal(start.waypoints[0].turnMinVolts, undefined);
+  P.setAction(start, 0, 'turnMinVolts', 5);
+  P.setAction(start, 0, 'turnToDeg', null);
+  assert.equal(start.waypoints[0].turnMinVolts, undefined);
+  // without any of these, a path's C++ is as it always was: one trajectory, no points line
+  assert.ok(!P.toCpp(P.fromSections(SMALL, 'left rush')).includes('Sapphire Paths points'));
+});
+
+test('autoClaw at a point: on to grab the next Pin, warned while the claw still holds the preload', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -23.55, headingDeg: 90 }, { xIn: -40, yIn: -23.55 },
+    { xIn: -30.2, yIn: -23.55 }] }], 'grab');
+  P.setAction(doc, 1, 'autoClaw', 'on');
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['autoClaw on']);
+  // autonomous shuts the claw on the preload before the routine: nothing has opened it yet
+  assert.ok(P.autoClawWithoutOpenClaw(doc, 1));
+  P.setAction(doc, 0, 'claw', 'open');
+  assert.ok(!P.autoClawWithoutOpenClaw(doc, 1));
+  // it isn't a hold: one trajectory, autoClaw turned on as the plan reaches point 1
+  assert.equal(P.legsOf(doc).length, 1);
+  const text = P.toCpp(doc);
+  assert.ok(text.endsWith([
+    'void grab() {',
+    '    setPose(-48, -23.55, 90);',
+    '    macros::setClawClosed(false);',
+    '    runAsync([] { followTrajectory(kGrab); });',
+    '    if (!waitUntilWaypoint(1)) return;',
+    '    macros::setAutoClaw(true);',
+    '    waitForMotion();',
+    '}',
+  ].join('\n')), text);
+  const back = P.parseCppAll(text);
+  assert.ok(back.ok, back.error);
+  assert.deepEqual(back.docs[0].waypoints, doc.waypoints);
+  // and off again
+  P.setAction(doc, 2, 'autoClaw', 'off');
+  assert.ok(P.toCpp(doc).includes('    macros::setAutoClaw(false);'));
+});
+
 test('actions stay on their points through editing and reversing', () => {
   const doc = P.fromSections(SMALL, 'left rush');
   P.setAction(doc, 2, 'claw', 'open');
@@ -335,20 +498,29 @@ test('Paste C++ reads every path a routine has: autons.cpp\'s, which plans with 
   const path = require('node:path');
   const W = require('../js/world.js');
   const source = fs.readFileSync(path.join(__dirname, '../../../src/robot/autons.cpp'), 'utf8');
-  const parsed = P.parseCppAll(source);
+  // a routine the planner made has a points line, which makes a paste of the whole file that
+  // routine's path, its legs joined: it plans for the tank (Auto-Tune's models, 2026-11-28)
+  const pointsLine = /\/\/\s*Sapphire Paths points:[^\n]*/g;
+  if (pointsLine.test(source)) {
+    const routine = P.parseCppAll(source);
+    assert.ok(routine.ok, routine.error);
+    assert.equal(routine.docs.length, 1);
+    const tankModels = { forward: { kS: 1.178, kV: 0.1641, kA: 0.0313 }, turn: { kS: 1.207, kV: 0.01855, kA: 0.00271 } };
+    const plan = P.planLegs(routine.docs[0], true, tankModels);
+    assert.ok(plan.ok, plan.error);
+  }
+  // without it, the trajectory example's path comes in with any others
+  const parsed = P.parseCppAll(source.replace(pointsLine, ''));
   assert.ok(parsed.ok, parsed.error);
-  // the trajectory example's: Triple Pin drives point to point, with no paths. A lone path's claw
-  // actions are read from what follows it, here every routine after it, whose other
-  // macros calls aren't a point's: the path comes in without them, saying so
-  assert.deepEqual(parsed.docs.map((d) => d.name), ['trajectory example']);
-  assert.match(parsed.warning, /actions weren't read/);
+  const example = parsed.docs.find((d) => d.name === 'trajectory example');
+  assert.ok(example, parsed.docs.map((d) => d.name).join(', '));
   const robotModels = {
     forward: { kS: 0.30, kV: 0.1698, kA: 0.0383 },
     strafe: { kS: 2.21, kV: 0.3234, kA: 0.0838 },
     turn: { kS: 1.10, kV: 0.0318, kA: 0.0019 },
   };
   for (const models of [W.defaultSettings().models, robotModels]) {
-    const plan = T.generateTrajectory(P.toSections(parsed.docs[0]), models);
+    const plan = T.generateTrajectory(P.toSections(example), models);
     assert.ok(plan.ok, plan.error);
   }
 });
@@ -361,6 +533,12 @@ test('a lone path pasted with other constants keeps its actions; several paths c
   assert.ok(one.ok, one.error);
   assert.equal(one.docs.length, 1);
   assert.equal(one.docs[0].waypoints[1].claw, 'open');
+  // a lone path's actions are read from what follows it: in a whole autons.cpp, every routine after
+  // it, whose other macros calls aren't a point's. The path comes in without them, saying so
+  const file = P.parseCppAll(`${P.toCpp(doc)}\nvoid later() {\n    macros::setAutoClaw(true);\n}\n`);
+  assert.ok(file.ok, file.error);
+  assert.equal(file.docs.length, 1);
+  assert.match(file.warning, /actions weren't read/);
 
   const two = P.parseCppAll(`${P.toCpp(doc)}\n${P.toCpp(P.fromSections(TOUR_CHAIN, 'tour'))}`);
   assert.ok(two.ok, two.error);
@@ -369,4 +547,67 @@ test('a lone path pasted with other constants keeps its actions; several paths c
 
   assert.ok(!P.parseCppAll('nothing here').ok);
   assert.match(P.parseCppAll(config).error, /expected a list of sections/);
+});
+
+test('a loop drives a stretch again: a for loop in the C++, its scores climbing, the bottom staying, read back whole', () => {
+  // the skills shape: off the goal backward to the loader, back onto the goal, three times
+  const doc = P.fromSections([
+    { waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -36, headingDeg: 0 }], stopAtEnd: true },
+    { waypoints: [{ xIn: -48, yIn: -52, headingDeg: 0 }], stopAtEnd: true, direction: 'reverse' },
+    { waypoints: [{ xIn: -48, yIn: -36.5, headingDeg: 0 }], stopAtEnd: true, direction: 'forward' },
+    { waypoints: [{ xIn: -30, yIn: -36 }] },
+  ], 'loader loop');
+  P.setAction(doc, 1, 'score', true);
+  // down at the loader, up to L4 back at the goal: only the score's level climbs
+  P.setAction(doc, 2, 'lift', { goal: 'alliance', level: 0 });
+  P.setAction(doc, 3, 'lift', { goal: 'alliance', level: 4 });
+  P.setAction(doc, 3, 'score', true);
+  P.setAction(doc, 3, 'loop', { from: 1, count: 3, liftPerLoop: 1 });
+  assert.deepEqual(P.validLoops(doc), [{ from: 1, to: 3, count: 3, liftPerLoop: 1 }]);
+  assert.deepEqual(P.actionLabels(doc.waypoints[3]), ['lift ALLIANCE L4', 'score', 'loop to 1 ×3, lifts +1 a loop']);
+  P.normalizeHolds(doc);
+  assert.deepEqual(P.legsOf(doc).map((l) => [l.first, l.last]), [[0, 1], [1, 3], [3, 4]]);
+
+  const models = { forward: { kS: 1.0, kV: 0.2, kA: 0.045 }, turn: { kS: 0.6, kV: 0.045, kA: 0.0065 } };
+  const plan = P.planLegs(doc, true, models);
+  assert.ok(plan.ok, plan.error);
+  assert.deepEqual(P.loopProblems(doc, plan), []);
+  // the loop's leg twice more
+  assert.ok(Math.abs(P.loopDrivingS(doc, plan) - 2 * plan.legs[1].trajectory.durationS()) < 1e-9);
+  const text = P.toCpp(doc, '', plan);
+  assert.ok(text.includes('    scoreOnGoal();\n    for (int i = 0; i < 3; i++) {\n' +
+    '        runAsync([] { followTrajectory(kLoaderLoop2); });\n        if (!waitUntilWaypoint(1)) return;\n' +
+    '        macros::setLiftLevel(macros::Goal::alliance, 0);\n        if (!waitUntilWaypoint(2)) return;\n' +
+    '        macros::setLiftLevel(macros::Goal::alliance, 4 + i);\n        waitForMotion();\n' +
+    '        scoreOnGoal();\n    }\n    followTrajectory(kLoaderLoop3);\n'), text);
+  const back = P.parseCppAll(text).docs[0];
+  assert.deepEqual(back.waypoints[3].loop, { from: 1, count: 3, liftPerLoop: 1 });
+  assert.equal(P.toCpp(back, '', P.planLegs(back, true, models)), text);
+
+  // a loop that doesn't say climbs 1 a time round; 0 keeps the same level
+  P.setAction(doc, 3, 'loop', { from: 1, count: 3 });
+  assert.equal(P.validLoops(doc)[0].liftPerLoop, 1);
+  assert.ok(P.toCpp(doc, '', plan).includes('        macros::setLiftLevel(macros::Goal::alliance, 4 + i);\n'));
+  P.setAction(doc, 3, 'loop', { from: 1, count: 3, liftPerLoop: 0 });
+  assert.ok(P.toCpp(doc, '', plan).includes('        macros::setLiftLevel(macros::Goal::alliance, 4);\n'));
+  assert.deepEqual(P.actionLabels(doc.waypoints[3]), ['lift ALLIANCE L4', 'score', 'loop to 1 ×3, lifts 0 a loop']);
+  P.setAction(doc, 3, 'loop', { from: 1, count: 3, liftPerLoop: 1 });
+  // points added or removed before the loop's start move it with them; removing that point drops it
+  P.insertWaypoint(doc, 1, { xIn: -48, yIn: -50 });
+  assert.deepEqual(doc.waypoints[4].loop, { from: 2, count: 3, liftPerLoop: 1 });
+  P.removeWaypoint(doc, 1);
+  assert.deepEqual(doc.waypoints[3].loop, { from: 1, count: 3, liftPerLoop: 1 });
+
+  // what's wrong is said: the end away from the start, a lift past its top, a loop forward
+  doc.waypoints[3].xIn = -44;
+  P.setAction(doc, 3, 'lift', { goal: 'alliance', level: 5 });
+  const problems = P.loopProblems(doc, null);
+  assert.ok(problems.some((p) => p.includes('point 3 is 4.0 in from point 1')), problems.join('; '));
+  assert.ok(problems.some((p) => p.includes("point 3's lift reaches L7")), problems.join('; '));
+  assert.ok(!problems.some((p) => p.includes("point 2's lift")), problems.join('; '));
+  P.setAction(doc, 1, 'loop', { from: 3, count: 2 });
+  assert.ok(P.loopProblems(doc, null).some((p) => p.includes('must go back to an earlier point')));
+
+  // a new path, no points yet, still writes its C++
+  assert.ok(P.toCpp(P.emptyDoc('fresh')).includes('void fresh() {'));
 });

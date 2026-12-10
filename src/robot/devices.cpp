@@ -110,7 +110,7 @@ namespace {
 // wall, is 4.02in wide, and is centered 11.44in from an end wall (the
 // manual's Appendix A). With only the walls to explain the front sensor
 // reading a loader's face, the localizer put the robot 3.7in nearer the wall
-// than it was (SL000028). A sensor sees a loader well off its beam's center,
+// than it was (SL000028). A sensor sees a loader a little off its beam's center,
 // which the localizer models as the beam's cone (BeamModel::coneHalfAngleDeg).
 // Only the faces a sensor out on the field can see: the back one is the
 // wall's.

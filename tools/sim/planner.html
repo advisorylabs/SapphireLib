@@ -73,6 +73,12 @@
   <section class="stage">
     <div class="field-wrap" id="field-wrap">
       <canvas id="field" aria-label="The field and the path being planned"></canvas>
+      <div class="segments field-tools" id="zoom-seg" role="group" aria-label="View"
+        title="Zoomed in on the selected point (the first one if none is), or on the robot while a run plays">
+        <button type="button" data-value="1" aria-pressed="true">Whole field</button>
+        <button type="button" data-value="3" aria-pressed="false">Point ×3</button>
+        <button type="button" data-value="6" aria-pressed="false">×6</button>
+      </div>
     </div>
     <div class="panel chart-panel">
       <header><h3>Plan</h3><span class="hint" id="path-models-hint"></span></header>
@@ -140,9 +146,20 @@
         </div>
         <div class="row">
           <label class="inline" title="The chassis's footprint, for the check against the Goals, Loaders and walls (and the simulated robot). Starting size is at most 18 × 18">Footprint
-            <input class="num-input" id="path-robot-width" type="number" min="6" max="24" step="0.5" aria-label="Robot width, inches"> ×
-            <input class="num-input" id="path-robot-length" type="number" min="6" max="24" step="0.5" aria-label="Robot length, inches"> in
+            <input class="num-input" id="path-robot-width" type="number" min="6" max="24" step="0.25" aria-label="Robot width, inches"> ×
+            <input class="num-input" id="path-robot-length" type="number" min="6" max="24" step="0.25" aria-label="Robot length, inches"> in
             <span class="hint">across × front to back</span></label>
+        </div>
+        <div class="row">
+          <label class="inline" title="How far the front edge is ahead of the tracking center (the point the robot spins about: the middle of the middle wheels' axle). Half the length is a centered robot">Front edge
+            <input class="num-input" id="path-robot-front" type="number" min="0" max="24" step="0.05" aria-label="Front edge ahead of the tracking center, inches"> in
+            <span class="hint">ahead of the tracking center</span></label>
+        </div>
+        <div class="row">
+          <label class="inline" title="The notch in the middle of the front a Goal or a Pin sits in: a semicircle is half as deep as it's across. 0 across is none">Goal aligner
+            <input class="num-input" id="path-aligner-width" type="number" min="0" max="24" step="0.25" aria-label="Goal aligner across, inches"> ×
+            <input class="num-input" id="path-aligner-depth" type="number" min="0" max="24" step="0.25" aria-label="Goal aligner depth, inches"> in
+            <span class="hint">across × deep</span></label>
         </div>
       </section>
       <section class="panel">

@@ -521,5 +521,7 @@
     ROUTINES, TOUR_CHAIN, TANK_TOUR, BRANCH, planBranch,
     TRIPLE_PIN, kGoalSeatIn, kPinSeatIn, kFrontIn, kRobotWidthIn, kRobotLengthIn, ROBOT_SENSOR_MOUNTS,
     kAutoClawFromRun, kPinApproach, kPinPastIn, kGoalApproach,
+    // autons.cpp's scoreOnGoal(), for the planner's Run
+    scoreOnGoal: score,
   };
 });

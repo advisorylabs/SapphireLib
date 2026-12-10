@@ -495,7 +495,12 @@
 
     const world = {};
     if (noise.ok) world.sensorNoiseScale = round(noise.simNoiseScale, 2);
-    if (outliers.ok) world.sensorOutlierPct = round(outliers.simPct, 1);
+    if (outliers.ok) {
+      world.sensorOutlierPct = round(outliers.simPct, 1);
+      // a log shows only the outliers the size filter (LocalizerConfig::minObjectSize) let
+      // through, so none of the simulated ones are game elements it would take out again
+      world.outlierElementShare = 0;
+    }
     if (dropouts.ok) world.sensorDropoutPct = round(dropouts.simPct, 1);
     if (latency.ok) world.sensorDelayMs = Math.round(latency.simDelayMs);
     if (odometry.ok) world.wheelDiameterErrorPct = round(odometry.simWheelErrorPct, 2);

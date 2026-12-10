@@ -97,6 +97,15 @@
       // readings off something between the sensor and the wall that isn't in any map: a game
       // element or a robot crossing the beam. Calibrated from a log's mcl.beams (mclcal.js)
       sensorOutlierPct: 0.0,
+      // the size each sensor reports of what it sees (pros::Distance::get_object_size(), which
+      // LocalizerConfig::minObjectSize filters on), from 96671H's SL000139-153: the field wall read
+      // 57 to 138 by sensor and slant, a Goal with a Pin and a Cup and Pin 32 to 39. An element
+      // without its own objectSize reads elementObjectSize; -1 is a size the sensor can't give, and
+      // what anything not measured reads (Loaders, the center Goal, a robot). Of the outliers, this
+      // share are game elements; the rest (robots, people) aren't measured
+      wallObjectSize: 90,
+      elementObjectSize: 35,
+      outlierElementShare: 0.5,
       // field elements (boxes), and whether each is really there
       elements: [],
       // Goals ({ xIn, yIn }) the front of the robot takes in, as far as one goes: a Goal ahead
@@ -127,6 +136,24 @@
     ];
   }
 
+  /** How far along a ray it first meets a box, or Infinity. */
+  function rayBoxIn(ray, box) {
+    let tMin = 0;
+    let tMax = Infinity;
+    for (const [origin, dir, lo, hi] of [[ray.xIn, ray.dirX, box.minXIn, box.maxXIn], [ray.yIn, ray.dirY, box.minYIn, box.maxYIn]]) {
+      if (Math.abs(dir) < 1e-12) {
+        if (origin < lo || origin > hi) return Infinity;
+        continue;
+      }
+      const a = (lo - origin) / dir;
+      const b = (hi - origin) / dir;
+      tMin = Math.max(tMin, Math.min(a, b));
+      tMax = Math.min(tMax, Math.max(a, b));
+      if (tMin > tMax) return Infinity;
+    }
+    return tMin;
+  }
+
   function gaussianAt(rng, sigma) {
     return sigma > 0 ? sigma * rng.gaussian() : 0;
   }
@@ -149,6 +176,7 @@
       this.forwardEncoderIn = 0;
       this.history = [];
       this.readingsMm = s.sensors.map(() => kNoObjectMm);
+      this.objectSizes = s.sensors.map(() => -1);
       // stagger the sensors so they don't all update on the same millisecond
       this.sensorPhaseMs = s.sensors.map((_, i) => Math.round((i * s.sensorPeriodMs) / s.sensors.length));
       this.lastBeams = s.sensors.map(() => null);
@@ -421,26 +449,49 @@
         if ((this.timeMs + this.sensorPhaseMs[i]) % s.sensorPeriodMs !== 0) continue;
         const pose = this.pastTruth(s.sensorDelayMs);
         const ray = L.sensorRay(pose.xIn, pose.yIn, pose.headingDeg, s.sensors[i]);
-        const trueIn = this.recessed(ray, this.map.castRayIn(ray.xIn, ray.yIn, ray.dirX, ray.dirY));
+        const hitIn = this.map.castRayIn(ray.xIn, ray.yIn, ray.dirX, ray.dirY);
+        const trueIn = this.recessed(ray, hitIn);
+        let size = this.objectSizeAt(ray, hitIn);
         let mm = trueIn * 25.4;
         mm += gaussianAt(this.rng, s.sensorNoiseScale * 0.5 * Math.max(15, 0.05 * mm));
         // something nearer than the wall, anywhere along the beam. Only drawn when enabled, so a
         // world without outliers runs the same random numbers it always has
         if (s.sensorOutlierPct > 0 && Number.isFinite(mm) && this.rng.uniform() * 100 < s.sensorOutlierPct) {
-          mm = 25 + this.rng.uniform() * Math.max(0, mm - 25);
+          const u = this.rng.uniform();
+          mm = 25 + u * Math.max(0, mm - 25);
+          // a game element or not, from the same draw (no new one: the rest of the run's numbers
+          // stay as they were)
+          size = (u * 7919) % 1 < s.outlierElementShare ? s.elementObjectSize : -1;
         }
         const dropped = this.rng.uniform() * 100 < s.sensorDropoutPct;
-        this.readingsMm[i] = !Number.isFinite(mm) || mm > kMaxRangeMm || dropped ? kNoObjectMm
-          : Math.max(0, Math.round(mm));
+        const none = !Number.isFinite(mm) || mm > kMaxRangeMm || dropped;
+        this.readingsMm[i] = none ? kNoObjectMm : Math.max(0, Math.round(mm));
+        this.objectSizes[i] = none ? -1 : size;
         this.lastBeams[i] = { ray, trueIn };
       }
     }
 
+    /**
+     * What a sensor reports as the size of what its ray meets `hitIn` along: the wall's, an
+     * element's (its objectSize, else elementObjectSize), or -1 for the defender and nothing.
+     */
+    objectSizeAt(ray, hitIn) {
+      const s = this.settings;
+      if (!Number.isFinite(hitIn)) return -1;
+      const near = (t) => Math.abs(t - hitIn) < 1e-6;
+      if (near(this.map.wallHit(ray.xIn, ray.yIn, ray.dirX, ray.dirY).distanceIn)) return s.wallObjectSize;
+      for (const e of s.elements) {
+        if (e.inWorld === false || !near(rayBoxIn(ray, e))) continue;
+        return e.objectSize !== undefined ? e.objectSize : s.elementObjectSize;
+      }
+      return -1;
+    }
+
     // --- what the robot program reads -------------------------------------------
 
-    /** pros::Distance::get_distance() and get_confidence(). */
+    /** pros::Distance::get_distance(), get_confidence() and get_object_size(). */
     distanceSensor(i) {
-      return { mm: this.readingsMm[i], confidence: 63 };
+      return { mm: this.readingsMm[i], confidence: 63, size: this.objectSizes[i] };
     }
 
     /** RotationTrackingWheel::getDistanceIn(). */

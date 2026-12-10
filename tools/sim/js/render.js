@@ -125,7 +125,11 @@
       const c = this.colors;
       this.setField(sim.options.world.fieldSizeIn);
       const truth = sim.world.truth;
-      if (view.zoom > 1) this.setCamera(truth.xIn, truth.yIn, view.zoom);
+      // zoomed in on the robot, or on view.cameraAt (the planner's selected point)
+      if (view.zoom > 1) {
+        const at = view.cameraAt || truth;
+        this.setCamera(at.xIn, at.yIn, view.zoom);
+      }
       else this.setCamera(0, 0, 1);
       ctx.clearRect(0, 0, this.sizePx + 40, this.sizePx + 40);
       this.drawField(sim, view);
@@ -629,17 +633,33 @@
       const sectionColors = root.SIM.pathview.SECTION_COLORS;
       const colorOf = (j) => c[sectionColors[editor.sectionOf(j) % sectionColors.length]];
 
+      // while a route runs, only the plan's line, thin and faint, to judge the robot against: no
+      // footprints, points, handles or action tags over the field
+      if (editor.running) {
+        if (plan && plan.ok) {
+          this.polyline(plan.trajectory.samples.map((s) => ({ x: s.xIn, y: s.yIn })), c['ink-2'], 1.5, [], 0.35);
+        }
+        return;
+      }
+
+      // dragging a point: the path, the other points and their tags fade (no footprints) so the
+      // field shows under it; the dragged point, its footprint and any hits stay bright
+      const dim = !!editor.dragging;
+      const fade = dim ? 0.3 : 1;
+
       if (plan && plan.ok) {
         const trajectory = plan.trajectory;
         const samples = trajectory.samples;
         // footprints first, under the line
-        const every = Math.max(0.35, trajectory.durationS() / 14);
-        ctx.globalAlpha = 0.22;
-        for (let t = 0; t <= trajectory.durationS() + 1e-9; t += every) {
-          this.drawRobot(trajectory.sample(t), settings, { outline: c['ink-2'], ghost: true });
+        if (!dim) {
+          const every = Math.max(0.35, trajectory.durationS() / 14);
+          ctx.globalAlpha = 0.22;
+          for (let t = 0; t <= trajectory.durationS() + 1e-9; t += every) {
+            this.drawRobot(trajectory.sample(t), settings, { outline: c['ink-2'], ghost: true });
+          }
+          this.drawRobot(samples[samples.length - 1], settings, { outline: c['ink-2'], ghost: true });
+          ctx.globalAlpha = 1;
         }
-        this.drawRobot(samples[samples.length - 1], settings, { outline: c['ink-2'], ghost: true });
-        ctx.globalAlpha = 1;
         const top = Math.max(1, ...samples.map((s) => s.speedInPerS));
         ctx.lineWidth = 4;
         ctx.lineCap = 'round';
@@ -649,7 +669,7 @@
           if (b.sIn === a.sIn) continue;
           const [x0, y0] = this.toPx(a.xIn, a.yIn);
           const [x1, y1] = this.toPx(b.xIn, b.yIn);
-          ctx.strokeStyle = rgba(rampColor(c, (0.5 * (a.speedInPerS + b.speedInPerS)) / top), 0.95);
+          ctx.strokeStyle = rgba(rampColor(c, (0.5 * (a.speedInPerS + b.speedInPerS)) / top), 0.95 * fade);
           ctx.beginPath();
           ctx.moveTo(x0, y0);
           ctx.lineTo(x1, y1);
@@ -673,7 +693,16 @@
         this.drawRobot(hit.pose, settings, { outline: c.critical, dash: [4, 3], ghost: true });
       }
 
+      // the selected point's footprint, facing the way the plan has it there: where the aligner
+      // ends up
+      if (editor.selectedPose) {
+        ctx.globalAlpha = 0.75;
+        this.drawRobot(editor.selectedPose, settings, { outline: c.ink, ghost: true });
+        ctx.globalAlpha = 1;
+      }
+
       points.forEach((w, j) => {
+        ctx.globalAlpha = dim && j !== selected ? fade : 1;
         const [x, y] = this.toPx(w.xIn, w.yIn);
         const color = colorOf(j);
         const sectionEnd = doc.breaks.indexOf(j);
@@ -713,7 +742,7 @@
         ctx.font = '600 11px system-ui, sans-serif';
         ctx.fillText(String(j), x + 9, y + 15);
         // what the claw does here, on a tag so it reads over the field
-        const labels = root.SIM.pathview.actionLabels(w);
+        const labels = dim ? [] : root.SIM.pathview.actionLabels(w);
         if (labels.length) {
           const text = labels.join(' · ');
           ctx.font = '600 10px system-ui, sans-serif';
@@ -729,6 +758,7 @@
           ctx.fillText(text, x + 12, y + 29);
         }
       });
+      ctx.globalAlpha = 1;
     }
 
     drawParticles(filter, view) {
@@ -842,34 +872,47 @@
 
     drawRobot(pose, settings, { outline, fill = null, dash = [], ghost = false, details = false }) {
       const ctx = this.ctx;
-      const w = settings.robotWidthIn * this.scale;
-      const l = settings.robotLengthIn * this.scale;
+      const k = this.scale;
+      // the outline about the tracking center, with the goal aligner's notch if it has one
+      // (field.js's robotShape())
+      const shape = F.robotShape(settings);
+      const w = shape.widthIn * k;
+      const l = shape.lengthIn * k;
       const [x, y] = this.toPx(pose.xIn, pose.yIn);
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(pose.headingDeg * kDegToRad);
       ctx.setLineDash(dash);
       ctx.strokeStyle = outline;
-      ctx.lineWidth = ghost ? 2 : 2;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      F.robotOutlineLocal(shape).forEach(([r, f], i) => {
+        if (i === 0) ctx.moveTo(r * k, -f * k);
+        else ctx.lineTo(r * k, -f * k);
+      });
+      ctx.closePath();
       if (fill) {
         ctx.fillStyle = fill;
-        ctx.fillRect(-w / 2, -l / 2, w, l);
+        ctx.fill();
       }
-      ctx.strokeRect(-w / 2, -l / 2, w, l);
+      ctx.stroke();
       ctx.setLineDash([]);
-      // the front
+      // the front: an arrow at the middle of the front edge, or at the back of the aligner
+      const tip = -(shape.frontIn - shape.alignerDepthIn) * k;
       ctx.fillStyle = outline;
       ctx.beginPath();
-      ctx.moveTo(0, -l / 2 - 6);
-      ctx.lineTo(-5, -l / 2 + 2);
-      ctx.lineTo(5, -l / 2 + 2);
+      ctx.moveTo(0, tip - 6);
+      ctx.lineTo(-5, tip + 2);
+      ctx.lineTo(5, tip + 2);
       ctx.closePath();
       ctx.fill();
-      if (!ghost) this.drawWheels(w, l, settings, details);
+      // the drive wheels about the chassis's middle; the tracking wheels and sensors about the
+      // tracking center
+      if (!ghost) this.drawWheels(w, l, settings, details, -(shape.frontIn - shape.lengthIn / 2) * k);
       ctx.restore();
     }
 
-    drawWheels(w, l, settings, details) {
+    drawWheels(w, l, settings, details, middlePx = 0) {
       const ctx = this.ctx;
       const c = this.colors;
       const k = this.scale;
@@ -884,7 +927,7 @@
       const corners = [[-1, -1, 1], [1, -1, -1], [-1, 1, -1], [1, 1, 1]];
       for (const [sx, sy, roller] of corners) {
         const cx = sx * (w / 2 - ww / 2 - 1);
-        const cy = sy * (l / 2 - wl / 2 - 1);
+        const cy = middlePx + sy * (l / 2 - wl / 2 - 1);
         ctx.fillRect(cx - ww / 2, cy - wl / 2, ww, wl);
         ctx.beginPath();
         for (let i = -1; i <= 1; ++i) {
@@ -898,8 +941,8 @@
       // omnis, shorter
       for (const sx of [-1, 1]) {
         const cx = sx * (w / 2 - ww / 2 - 1);
-        if (tank) ctx.fillRect(cx - ww / 2, -wl / 2, ww, wl);
-        else ctx.fillRect(cx - ww / 2, -wl / 2.4, ww, wl / 1.2);
+        if (tank) ctx.fillRect(cx - ww / 2, middlePx - wl / 2, ww, wl);
+        else ctx.fillRect(cx - ww / 2, middlePx - wl / 2.4, ww, wl / 1.2);
       }
       if (!details) return;
       // tracking wheels where OdometryConfig's offsets put them (see world.js: a positive vertical

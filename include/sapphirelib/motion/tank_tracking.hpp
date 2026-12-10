@@ -145,9 +145,10 @@ UnicycleCommand unicycleCommand(const TrajectorySample& reference, const Trackin
  * Each tick: advance the plan's clock (holding it while the robot is more than maxLagIn behind),
  * sample the reference, and command the plan's feedforward plus the feedback law's correction
  * (unicycleCommand()). After the plan ends it holds the last point, a PD on the error along its
- * heading and one on its heading, until both settle or the overtime runs out. A tank can't move
- * sideways, so what's left to the side of the last point doesn't hold up the settle (but it is
- * in the result's finalError)
+ * heading and one on its heading, until both settle, they stop closing in (stallMs) or the
+ * overtime runs out. A tank can't move sideways, so what's left to the side of the last point
+ * doesn't hold up the settle (but it is in the result's finalError). The clock only waits for
+ * the robot while the reference is moving: RAMSETE's feedback fades out at a stop
  *
  * Chains of trajectories (TrajectoryFollowConfig::next) carry on as TrajectoryFollower's do.
  * The PIDs are borrowed for the motion; it resets them in begin()
@@ -192,6 +193,12 @@ public:
     /** @brief Get how the motion went: its reason, the distance to the last point, how long */
     MotionResult result() const;
 
+    /**
+     * @brief Whether it ended into the next motion (TrajectoryFollowConfig::chain): the motors
+     * stay on, for that motion to take over
+     */
+    bool chainedOut() const;
+
     /** @brief Get how far along the plan the follower is */
     TrajectoryProgress progress() const;
 
@@ -225,6 +232,9 @@ private:
     std::size_t pieceFirstSection_ = 0;
     double pieceStartIn_ = 0.0;
     bool chainEnded_ = false;
+    // when the hold last saw the robot moving (TrajectoryFollowConfig::stallMs)
+    std::uint32_t holdMovingMs_ = 0;
+    bool chainedOut_ = false;
 };
 
 } // namespace sapphirelib::motion

@@ -464,6 +464,7 @@
     ['filter.recovery.triggerRatio', 'Recovery trigger', 0.3, 1, 0.05, '', 'Recover once the fit drops below this share of its usual level'],
     ['filter.recovery.radiusIn', 'Recovery radius', 0, 72, 1, 'in', '0 scatters recovery particles over the whole field'],
     ['sensorLatencyMs', 'Latency compensation', 0, 100, 5, 'ms', ''],
+    ['minObjectSize', 'Smallest object size', 0, 150, 5, '', 'Skip readings off anything smaller: game elements read 32-39, the field wall 57-138'],
     ['maxCorrectionSpreadIn', 'Correct only below spread', 0.5, 10, 0.5, 'in', ''],
     ['minAgreeingSensors', 'Correct only with agreeing sensors', 1, 4, 1, '', ''],
     ['maxCorrectionRateInPerS', 'Correction speed', 0, 20, 0.5, 'in/s', '0 jumps; the PIDs see it as a spike'],

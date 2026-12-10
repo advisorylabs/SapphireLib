@@ -17,7 +17,8 @@ const cal = require('../../analyzer/js/mclcal.js');
 const slt = require('../../analyzer/js/slt.js');
 const TF = require('../../analyzer/js/tunefile.js');
 
-const KNOWN = { sensorNoiseScale: 2, sensorDropoutPct: 8, sensorOutlierPct: 5, sensorDelayMs: 40,
+// outlierElementShare 0: outliers the size filter can't see, so the logs show every one
+const KNOWN = { sensorNoiseScale: 2, sensorDropoutPct: 8, sensorOutlierPct: 5, outlierElementShare: 0, sensorDelayMs: 40,
   wheelDiameterErrorPct: 2.5 };
 
 // These check that calibration and the search find a world they're given, on logs of the holonomic

@@ -389,7 +389,7 @@
    */
   function beamModel(overrides = {}) {
     return Object.assign(
-      { maxRangeIn: 78.0, minSigmaIn: 0.6, sigmaFraction: 0.05, outlierProbability: 0.1, coneHalfAngleDeg: 15.0 },
+      { maxRangeIn: 78.0, minSigmaIn: 0.6, sigmaFraction: 0.05, outlierProbability: 0.1, coneHalfAngleDeg: 3.0 },
       overrides,
     );
   }
@@ -470,6 +470,16 @@
     r.distanceIn = millimeters / kMmPerIn;
     r.valid = r.distanceIn <= beam.maxRangeIn;
     return r;
+  }
+
+  /**
+   * sensor_model.cpp's objectSizeAccepted(): whether a reading is off something big enough to be a
+   * wall (pros::Distance::get_object_size() at least minObjectSize). A size the sensor couldn't
+   * give (-1, or past 400) passes; minObjectSize 0 accepts everything.
+   */
+  function objectSizeAccepted(objectSize, minObjectSize) {
+    if (!(objectSize >= 0) || objectSize > 400) return true;
+    return objectSize >= minObjectSize;
   }
 
   function compensateLatency(r, closingSpeedInPerS, latencyS) {
@@ -1005,6 +1015,7 @@
     readingLogLikelihood,
     ReadingScorer,
     distanceReadingFromMm,
+    objectSizeAccepted,
     compensateLatency,
     headingBlurIn,
     wallResetConfig,

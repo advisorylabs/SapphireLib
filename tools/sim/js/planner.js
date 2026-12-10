@@ -48,7 +48,11 @@
     zoom: 1,
     hover: null,
     pathEditor: null,
+    // what a zoomed view centers on (frame())
+    cameraAt: null,
   };
+  // while a point is dragged the view holds still, or it would chase the point it's moving
+  let heldCamera = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -89,6 +93,9 @@
 
   function start() {
     options = S.defaultOptions();
+    // 96671H's goal aligner: a 5in semicircle in the middle of the front (user, 2026-12-08). The
+    // Robot tab changes it, and remembers what it's set to
+    Object.assign(options.world, { alignerWidthIn: 5, alignerDepthIn: 2.5 });
     renderer = new SIM.render.FieldRenderer($('field'));
     sim = new S.Simulation(options);
     buildTabs();
@@ -137,6 +144,7 @@
     });
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => renderer.refreshColors());
     $('help-btn').addEventListener('click', () => toggleHelp());
+    segmented($('zoom-seg'), (value) => { view.zoom = +value; });
   }
 
   function setPlaying(value) {
@@ -211,9 +219,53 @@
   }
 
   function runPath(routine) {
-    preview = { plannedS: routine.plannedS, end: routine.end };
-    sim.runRoutine(routine);
+    preview = { plannedS: routine.plannedS, end: routine.end, halfTurns: 0 };
+    sim.runRoutine(Object.assign({}, routine, { *run(robot) { yield* runSteps(robot, routine); } }));
     if (!playing) setPlaying(true);
+  }
+
+  /**
+   * pathview.js's routineSteps(), driven as the C++ Copy C++ writes would drive them: auton.js for
+   * the motions, macros.js for the lift and claw, routines.js's scoreOnGoal(). The half-turn motor
+   * isn't simulated: its turns are only counted.
+   */
+  function* runSteps(robot, routine) {
+    const a = SIM.auton.create(robot);
+    const m = SIM.macros.create(robot, a, { field: SIM.field.override(robot.world.settings.fieldSizeIn) });
+    robot.drivetrain.setAxisModels(routine.models);
+    // as main.cpp's autonomous() does ahead of the routine
+    yield* m.grabPreload();
+    // a loop: back to its loopStart until it's been round count times; i counts the times
+    const steps = routine.steps;
+    let loop = null;
+    for (let s = 0; s < steps.length; ++s) {
+      const step = steps[s];
+      switch (step.op) {
+        case 'loopStart': loop = { at: s, i: 0, count: step.count }; break;
+        case 'loopEnd':
+          if (loop && ++loop.i < loop.count) s = loop.at;
+          else loop = null;
+          break;
+        case 'setPose': a.setPose(step.xIn, step.yIn, step.headingDeg); break;
+        case 'claw': m.setClawClosed(step.closed); break;
+        case 'autoClaw': m.setAutoClaw(step.on); break;
+        case 'lift': m.setLiftLevel(m.Goal[step.goal], step.level + (loop && step.perLoop ? loop.i * step.perLoop : 0)); break;
+        case 'halfTurn': preview.halfTurns += step.count; break;
+        case 'follow': {
+          const sections = routine.legs[step.leg];
+          const config = step.chain ? { chain: true } : {};
+          if (step.async) a.runAsync(function* () { yield* a.followTrajectory(sections, config); });
+          else yield* a.followTrajectory(sections, config);
+          break;
+        }
+        case 'wait': yield* a.delay(step.ms); break;
+        case 'waitPoint': if (!(yield* a.waitUntilWaypoint(step.local))) return; break;
+        case 'waitMotion': yield* a.waitForMotion(); break;
+        case 'turn': yield* a.turnTo(step.headingDeg, { chain: !!step.chain, minVolts: step.minVolts || 0 }); break;
+        case 'score': yield* SIM.routines.scoreOnGoal(a, m); break;
+        default: break;
+      }
+    }
   }
 
   /** How the preview went: its time against the plan's, and how far from the plan's end it stopped. */
@@ -224,8 +276,17 @@
     const truth = sim.world.truth;
     const offIn = Math.hypot(truth.xIn - preview.end.xIn, truth.yIn - preview.end.yIn);
     const offDeg = Math.abs(L.wrapDegrees180(truth.headingDeg - preview.end.headingDeg));
-    pathview.showRunResult(`Done at ${fmt(r.atMs / 1000, 2)} s (planned ${fmt(preview.plannedS, 2)} s): ` +
-      `stopped ${fmt(offIn, 2)} in and ${fmt(offDeg, 1)}° from the plan's end.`);
+    let text = `Done at ${fmt(r.atMs / 1000, 2)} s (planned ${fmt(preview.plannedS, 2)} s of driving): ` +
+      `stopped ${fmt(offIn, 2)} in and ${fmt(offDeg, 1)}° from the plan's end.`;
+    const macros = sim.robot.macros;
+    if (macros) {
+      const scored = macros.scored();
+      if (scored.length) text += ` Scored ${scored.map((p) => `L${p.level} on the ${p.goal}`).join(', ')}.`;
+      text += macros.clawClosed() ? ' The claw ended shut' + (macros.pinInClaw() ? ', on a Pin' : ', empty') : ' The claw ended open';
+      text += `, the lift at ${fmt(macros.status().liftDeg, 0)}°.`;
+    }
+    if (preview.halfTurns) text += ` ${preview.halfTurns} half turn${preview.halfTurns > 1 ? 's' : ''} (not simulated).`;
+    pathview.showRunResult(text);
     preview = null;
   }
 
@@ -241,8 +302,12 @@
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
     canvas.addEventListener('pointerdown', (event) => {
       const [px, py] = at(event);
+      const camera = view.cameraAt;
       editing = pathview.pointerDown(px, py, event);
-      if (editing) canvas.setPointerCapture(event.pointerId);
+      if (editing) {
+        heldCamera = camera;
+        canvas.setPointerCapture(event.pointerId);
+      }
     });
     canvas.addEventListener('pointerleave', () => { view.hover = null; });
     canvas.addEventListener('pointermove', (event) => {
@@ -253,6 +318,7 @@
     const end = () => {
       if (!editing) return;
       editing = false;
+      heldCamera = null;
       pathview.pointerUp();
     };
     canvas.addEventListener('pointerup', end);
@@ -294,6 +360,11 @@
       if (ticks === kMaxTicksPerFrame || !sim.program) accumulatorMs = 0;
     }
     view.pathEditor = pathview.editorView();
+    // a running route shows the robot and the field, with the plan only as a faint line (render.js)
+    view.pathEditor.running = !!sim.program;
+    // zoomed: on the robot while a run plays, else the selected point (the first if none is)
+    const first = view.pathEditor.doc.waypoints[0];
+    view.cameraAt = heldCamera || (sim.program ? null : view.pathEditor.selectedPose || (first && { xIn: first.xIn, yIn: first.yIn }));
     renderer.draw(sim, view);
     if (nowMs - lastDomMs > 120) {
       $('clock').textContent = `${fmt(sim.world.timeMs / 1000, 1)}s`;
@@ -316,5 +387,6 @@
     }, 50);
   }
 
-  root.SIM.planner = { start };
+  // sim(): the running Simulation, for poking at from the console
+  root.SIM.planner = { start, sim: () => sim };
 })();

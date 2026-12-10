@@ -15,6 +15,7 @@
 #include <optional>
 
 #include "pros/motors.hpp"
+#include "pros/rtos.hpp"
 #include "robot/config.hpp"
 
 namespace robot::halfturn {
@@ -109,6 +110,28 @@ void update(Controller& controller) {
 void stop() {
     spinArmed = false;
     if (spinning) finishSpin();
+}
+
+bool turn(int halfTurns) {
+    if (!target) {
+        const double position = motor().get_position();
+        // Unplugged: nothing to turn, and nowhere to count half turns from.
+        if (!std::isfinite(position)) return false;
+        target = position;
+    }
+    if (spinning) finishSpin();
+    if (halfTurns > 0) *target += halfTurns * kHalfTurnStepDeg;
+    moveToTarget();
+    return true;
+}
+
+bool waitForTurn(std::uint32_t timeoutMs) {
+    const std::uint32_t start = pros::millis();
+    while (target && !turnDone()) {
+        if (pros::millis() - start >= timeoutMs) return false;
+        pros::delay(10);
+    }
+    return true;
 }
 
 } // namespace robot::halfturn

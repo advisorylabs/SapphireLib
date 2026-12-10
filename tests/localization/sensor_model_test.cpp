@@ -92,6 +92,19 @@ void testReadingConversion() {
     assert(!distanceReadingFromMm(2100, 63, 20, beam).valid);                  // past maxRangeIn
 }
 
+void testObjectSize() {
+    // tools/sim/test/mcl.test.js checks the same. SL000139-153: field wall 57 to 138, a Goal
+    // with a Pin and a Cup and Pin 32 to 39
+    assert(objectSizeAccepted(57, 45));
+    assert(objectSizeAccepted(138, 45));
+    assert(objectSizeAccepted(45, 45));
+    assert(!objectSizeAccepted(39, 45));
+    assert(!objectSizeAccepted(0, 45));
+    assert(objectSizeAccepted(-1, 45));        // the sensor couldn't tell
+    assert(objectSizeAccepted(INT32_MAX, 45)); // PROS_ERR
+    assert(objectSizeAccepted(10, 0));         // off
+}
+
 void testLatencyCompensation() {
     const DistanceReading reading{.distanceIn = 30, .valid = true, .extraSigmaIn = 0};
     // closing at 40in/s with 30ms of latency: 1.2in closer by now
@@ -152,6 +165,7 @@ int main() {
     testSigmaFollowsTheSpec();
     testLikelihoodPeaksAtTheExpectedDistance();
     testReadingConversion();
+    testObjectSize();
     testLatencyCompensation();
     testScorerMatchesTheExactLikelihood();
     std::printf("sensor_model_test: all tests passed\n");

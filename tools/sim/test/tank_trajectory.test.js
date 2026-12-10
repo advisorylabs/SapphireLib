@@ -295,3 +295,105 @@ test('knocked sideways mid-path, the simulated tank turns back onto it', () => {
     assert.ok(run.endIn < 1.5, `${feedback}: ended ${run.endIn.toFixed(2)}in off`);
   }
 });
+
+// TankTrajectoryFollower fed a pose of our own each 10ms tick: on the reference while `onPlan` says
+// so, otherwise wherever `stuck` puts it, standing still
+function feedFollower(trajectory, { onPlan, stuck, untilMs = 8000, config = {} }) {
+  const R = require('../js/robot.js');
+  const M = require('../../analyzer/js/model.js');
+  const pid = (gains) => new M.PID({ gains: Object.assign({}, gains), outputLimit: 12.0 });
+  const follower = new R.TankTrajectoryFollower(pid(R.HAND_GAINS.drive), pid(R.HAND_GAINS.turn));
+  follower.begin(trajectory, MODELS, config, T.tankTrackingConfig(), 0);
+  const ticks = [];
+  for (let ms = 0; ms <= untilMs; ms += 10) {
+    const last = ticks.length ? ticks[ticks.length - 1].referenceTimeS : 0;
+    let pose;
+    let velocity = { xInPerS: 0, yInPerS: 0, headingDegPerS: 0 };
+    if (onPlan(last, ms)) {
+      const r = trajectory.sample(last);
+      pose = { xIn: r.xIn, yIn: r.yIn, headingDeg: r.headingDeg };
+      const h = r.headingDeg * Math.PI / 180;
+      velocity = { xInPerS: r.forwardInPerS * Math.sin(h), yInPerS: r.forwardInPerS * Math.cos(h), headingDegPerS: r.omegaDegPerS };
+    } else {
+      pose = stuck;
+    }
+    ticks.push(follower.update(pose, velocity, ms));
+    if (follower.result().reason !== 'running') break;
+  }
+  return { result: follower.result(), ticks };
+}
+
+test('a tank\'s hold on its last point gives up once the robot stands still short of it', () => {
+  // driven onto a goal 2in short of the point, and pressed there (SL000173-179's scoring legs)
+  const straight = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 24 }] }]).trajectory;
+  const durationMs = straight.durationS() * 1000;
+  const short = { xIn: 0, yIn: 22, headingDeg: 0 };
+  const onPlan = (tS) => straight.sample(tS).yIn < 22;
+  const stalled = feedFollower(straight, { onPlan, stuck: short });
+  assert.equal(stalled.result.reason, 'timeout');
+  close(stalled.result.elapsedMs, durationMs + 300, 40, 'gives up 300ms after it stops');
+  close(stalled.result.finalError, 2, 1e-9, 'finalError');
+  // stallMs 0 holds to the overtime, as before
+  const held = feedFollower(straight, { onPlan, stuck: short, config: { stallMs: 0 } });
+  close(held.result.elapsedMs, durationMs + 1500, 20, 'to the overtime');
+  // and on the point it settles as usual
+  const settled = feedFollower(straight, { onPlan: (tS) => tS < straight.durationS(), stuck: { xIn: 0, yIn: 24, headingDeg: 0 } });
+  assert.equal(settled.result.reason, 'settled');
+});
+
+test('a tank\'s plan doesn\'t wait for the robot at a stop, where RAMSETE asks for nothing', () => {
+  // out 24in, stop, and back: the robot keeps up until the reference reaches the stop, then sits
+  // 4.5in short of it. Paused there, the reference's speed (and RAMSETE's gain) is 0, and the robot
+  // never closes the gap: the routine waited 2.5s on SL000173 and SL000177. It runs on instead
+  const outAndBack = plan([
+    { waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 24 }], stopAtEnd: true },
+    { waypoints: [{ xIn: 0, yIn: 6 }] },
+  ]).trajectory;
+  const stopS = outAndBack.sectionStart(1).tS;
+  const run = feedFollower(outAndBack, { onPlan: (tS) => tS < stopS, stuck: { xIn: 0, yIn: 19.5, headingDeg: 0 }, untilMs: 1000 + stopS * 1000 });
+  const last = run.ticks[run.ticks.length - 1];
+  assert.ok(last.referenceTimeS > stopS + 0.2, `the plan stopped at ${last.referenceTimeS.toFixed(2)}s (stop at ${stopS.toFixed(2)}s)`);
+  // it waits again once the reference on the way back is 4in past the robot
+  assert.ok(last.paused);
+  close(last.reference.yIn, 19.5 - 4, 0.6, 'waiting 4in past it on the way back');
+  // while it's moving, a robot that far behind still holds it up
+  const early = feedFollower(outAndBack, { onPlan: (tS) => tS < 0.3, stuck: outAndBack.sample(0.3), untilMs: 2000 });
+  assert.ok(early.ticks.some((t) => t.paused));
+  assert.ok(early.ticks[early.ticks.length - 1].referenceTimeS < stopS);
+});
+
+test('a chained tank follow ends into the next motion at the plan\'s end, whatever its heading', () => {
+  // the robot keeps up, 2in short and 20 degrees off at the end: chained, it hands over at once
+  const straight = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 24 }] }]).trajectory;
+  const onPlan = (tS) => tS < straight.durationS();
+  const off = { xIn: 0, yIn: 22, headingDeg: 20 };
+  const chained = feedFollower(straight, { onPlan, stuck: off, config: { chain: true } });
+  assert.equal(chained.result.reason, 'settled');
+  close(chained.result.elapsedMs, straight.durationS() * 1000, 15, 'ends as the plan does');
+  // unchained, it holds there instead (and gives up once it stands still)
+  const held = feedFollower(straight, { onPlan, stuck: off });
+  assert.ok(held.result.elapsedMs >= straight.durationS() * 1000 + 300);
+  // further out than chainErrorIn it holds until it gets there
+  const far = feedFollower(straight, { onPlan: (tS) => straight.sample(tS).yIn < 20, stuck: { xIn: 0, yIn: 20, headingDeg: 0 }, config: { chain: true } });
+  assert.equal(far.result.reason, 'timeout');
+});
+
+test('the simulated tank keeps moving out of a chained follow into the turn after it', () => {
+  const sim = new SIM.Simulation(SIM.defaultOptions());
+  const start = { xIn: -48, yIn: -48, headingDeg: 0 };
+  let turned = null;
+  sim.runRoutine({ name: 'chained', start, *run(robot) {
+    const dt = robot.drivetrain;
+    robot.odometry.setPose(start);
+    const planned = T.generateTankTrajectory([{ waypoints: [start, { xIn: -48, yIn: -24 }] }], dt.axisModels);
+    assert.ok(planned.ok, planned.error);
+    const r = yield* dt.followTrajectory(planned.trajectory, { chain: true });
+    assert.equal(r.reason, 'settled');
+    turned = yield* dt.turnToHeading(90);
+  } });
+  while (sim.program && sim.world.timeMs < 10000) sim.tick();
+  assert.ok(!sim.program, 'finished');
+  assert.equal(turned.reason, 'settled');
+  close(wrap(sim.world.truth.headingDeg - 90), 0, 2.5, 'turned');
+  close(sim.world.truth.yIn, -24, 1.5, 'stopped near the point');
+});

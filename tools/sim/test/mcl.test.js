@@ -342,6 +342,18 @@ test('correctionRateInPerS: the gap over correctionTimeS, between the floor and 
   near(L.filterConfig().wheelScale.spread, 0, 1e-12, 'a bare filter: no wheel scale');
 });
 
+test('objectSizeAccepted: walls pass, game elements don\'t, unknown sizes do (sensor_model_test.cpp)', () => {
+  assert.ok(L.objectSizeAccepted(57, 45));
+  assert.ok(L.objectSizeAccepted(138, 45));
+  assert.ok(L.objectSizeAccepted(45, 45));
+  assert.ok(!L.objectSizeAccepted(39, 45));
+  assert.ok(!L.objectSizeAccepted(0, 45));
+  assert.ok(L.objectSizeAccepted(-1, 45), 'the sensor couldn\'t tell');
+  assert.ok(L.objectSizeAccepted(2147483647, 45), 'PROS_ERR');
+  assert.ok(L.objectSizeAccepted(10, 0), 'off');
+  assert.equal(R.localizerConfig().minObjectSize, 45);
+});
+
 test('correctionJumpLimitIn: 6in plus 2% of the travel since the last correction, none at 0 (localizer_config_test.cpp)', () => {
   const c = R.localizerConfig();
   near(R.correctionJumpLimitIn(c, 0), 6, 1e-12, 'standing');

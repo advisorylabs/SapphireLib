@@ -19,6 +19,17 @@ double sinc(double x) { return std::fabs(x) < 1e-9 ? 1.0 - x * x / 6.0 : std::si
 // a / b, or 0 for a weight that isn't above 0
 double ratio(double a, double b) { return b > 0.0 ? a / b : 0.0; }
 
+// the plan only waits for a lagging robot while its reference moves at least this fast, in in/s.
+// RAMSETE's gain is the reference's speed, so a plan paused at a stop (or a cusp, where it backs
+// up and then drives on) asks for next to nothing: the robot never closes the gap and the plan
+// waits until the timeout (SL000173, SL000177: 0.5-0.7V for 2.5s, then the routine gave up). Run
+// on, the reference leaves the stop and the feedback comes back
+constexpr double kMinPauseSpeedInPerS = 6.0;
+
+// slower than both, the hold's robot is standing still (TrajectoryFollowConfig::stallMs)
+constexpr double kStillInPerS = 1.0;
+constexpr double kStillDegPerS = 3.0;
+
 } // namespace
 
 UnicycleCommand ramseteCommand(const TrajectorySample& reference, const TrackingErrors& errors,
@@ -83,6 +94,7 @@ void TankTrajectoryFollower::begin(const Trajectory& trajectory,
     pieceFirstSection_ = 0;
     pieceStartIn_ = 0.0;
     chainEnded_ = false;
+    chainedOut_ = false;
     forwardHold_.reset();
     turnHold_.reset();
 }
@@ -92,10 +104,14 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
     const double dtS = started_ ? sapphirelib::elapsedMs(lastMs_, nowMs) / 1000.0 : 0.0;
     lastMs_ = nowMs;
 
-    // the clock, and a chain's junctions, as TrajectoryFollower::update() does them
-    const ClockStep clock =
-        started_ ? advanceTrajectoryClock(referenceTimeS_, dtS, lastAlongTrackIn_, config_.maxLagIn)
-                 : ClockStep{.tS = 0.0, .paused = false};
+    // the clock, and a chain's junctions, as TrajectoryFollower::update() does them, except that
+    // it only waits while the reference is moving (kMinPauseSpeedInPerS)
+    const bool referenceMoving =
+        std::fabs(trajectory_->sample(referenceTimeS_).forwardInPerS) >= kMinPauseSpeedInPerS;
+    const ClockStep clock = started_
+                                ? advanceTrajectoryClock(referenceTimeS_, dtS, lastAlongTrackIn_,
+                                                         referenceMoving ? config_.maxLagIn : 0.0)
+                                : ClockStep{.tS = 0.0, .paused = false};
     started_ = true;
     referenceTimeS_ = clock.tS;
 
@@ -120,6 +136,7 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
 
     const Trajectory& trajectory = *trajectory_;
     const bool holding = referenceTimeS_ >= trajectory.durationS();
+    const bool holdStarted = holding && wasHolding_;
     // the hold starts from scratch, not from whatever its PIDs last did
     if (holding && !wasHolding_) {
         forwardHold_.reset();
@@ -175,6 +192,25 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
                         headingErrorDeg <= config_.headingErrorThresholdDeg;
     reason_ = tracker_->update(within, nowMs);
 
+    // chained: past the plan's end and close enough along the heading, it ends into the next
+    // motion without settling (TrajectoryFollowConfig::chain)
+    if (config_.chain && holding && reason_ == ExitReason::running &&
+        std::fabs(tick.errors.forwardIn) <= config_.chainErrorIn) {
+        reason_ = ExitReason::settled;
+        chainedOut_ = true;
+    }
+
+    // a hold whose robot stands still short of settling gives up (stallMs)
+    if (holding) {
+        const bool moving = std::fabs(tick.errors.forwardRateInPerS) >= kStillInPerS ||
+                            std::fabs(tick.errors.headingRateDegPerS) >= kStillDegPerS;
+        if (!holdStarted || moving) holdMovingMs_ = nowMs;
+        if (reason_ == ExitReason::running && !within && config_.stallMs > 0 &&
+            sapphirelib::elapsedMs(holdMovingMs_, nowMs) >= config_.stallMs) {
+            reason_ = ExitReason::timedOut;
+        }
+    }
+
     progress_ = TrajectoryProgress{.running = reason_ == ExitReason::running,
                                    .section = tick.section,
                                    .distanceIn = pieceStartIn_ + tick.reference.sIn,
@@ -191,6 +227,8 @@ MotionResult TankTrajectoryFollower::result() const {
                         .finalError = finalErrorIn_,
                         .elapsedMs = tracker_ ? tracker_->elapsedMs() : 0};
 }
+
+bool TankTrajectoryFollower::chainedOut() const { return chainedOut_; }
 
 TrajectoryProgress TankTrajectoryFollower::progress() const { return progress_; }
 

@@ -131,13 +131,13 @@ constexpr std::int32_t kMaxGrabMm = 2000;
 constexpr double kScoreBackOffIn = 3.0;
 // A score dips this many motor degrees further than halfway to the level
 // below, on every goal and level, but never past the level below itself.
-constexpr double kScoreExtraDipDeg = 30.0;
+constexpr double kScoreExtraDipDeg = 60.0;
 // A score opens the claw as soon as the lift reaches its dip (within
 // kLiftToleranceDeg), or this long after R2's press, whichever comes first, so
 // a lift slow to settle doesn't hold the pin. Counted from the press itself, so
 // R2's wait for R1 (kRPairWindowMs) comes out of it. The lift carries on down
 // to the dip after the claw opens.
-constexpr std::uint32_t kScoreReleaseMs = 100;
+constexpr std::uint32_t kScoreReleaseMs = 200;
 // At the bottom level, the lift holds this many motor degrees whenever the
 // claw is closed, and goes down to the bottom whenever it's open: a grab
 // (autoClaw, R1, or autonomous's on the preload, see grabPreload())
@@ -184,7 +184,10 @@ constexpr double kLiftMaxDownVolts = 9.0;
 // Constant upward volts added to the loop's output to carry the lift's
 // weight: Auto-Tune's kG. If the lift settles a little below each level,
 // raise this until it doesn't.
-constexpr double kLiftGravityVolts = 1.08;
+// 2.0 since 2026-12-09 (Auto-Tune's kG 1.08): carrying a stack the lift
+// stalled ~15.5 deg short of each level at 2.5V (SL000194-196). Empty, kS 0.71
+// holds it within ~2 deg above at 2.0; 3V would overshoot every level.
+constexpr double kLiftGravityVolts = 2.0;
 // The bottom sits on the lift's hard stop, where the loop alone settles a few
 // degrees short (the gravity volts push up, and what little kP gives that
 // close can't beat friction). So heading for the bottom, the loop drives down
@@ -219,6 +222,14 @@ constexpr std::uint32_t kLiftSeekTimeoutMs = 1000;
 // How close the lift must get to count as there: a score's dip opening the
 // claw early (kScoreReleaseMs), waitForLift(), and the lift down at the bottom.
 constexpr double kLiftToleranceDeg = 15.0;
+// waitForLift() also stops waiting once the lift has stood still (moved under
+// kLiftStillDeg) for kLiftStillMs within kLiftStillReachDeg of its target:
+// carrying a stack, kP 0.1 and kG leave it ~15.5 deg short (2.5V, stalled),
+// just outside kLiftToleranceDeg, and every score waited out its whole 1.5s
+// timeout before the dip (SL000194-196).
+constexpr double kLiftStillReachDeg = 30.0;
+constexpr double kLiftStillDeg = 1.0;
+constexpr std::uint32_t kLiftStillMs = 150;
 // Debug mode: what L1 and L2 put on the lift motors while held. L2's is
 // capped at kLiftMaxDownVolts.
 constexpr double kLiftDebugVolts = 12.0;
@@ -235,7 +246,7 @@ constexpr std::uint32_t kLiftPeriodMs = 20;
 // headed, so the drive slows as it climbs and speeds up as it comes down.
 constexpr double kDriveFullVolts = 12.0;
 constexpr double kDriveTopVolts = 7.0;
-constexpr double kDriveTopLiftDeg = 1520.0;
+constexpr double kDriveTopLiftDeg = 1200.0;
 
 // --- clawSpeed (R1+R2) ---
 // While clawSpeed is on, no drive wheel gets more than this many volts,
@@ -260,7 +271,7 @@ constexpr std::uint32_t kAutonClawPollMs = 10;
 // each segment once it passes one, so keep both well inside the lift's real
 // travel (it takes a few degrees to brake), and start with the lift down.
 constexpr double kLiftTuneLowerDeg = 60.0;
-constexpr double kLiftTuneUpperDeg = 1300.0;
+constexpr double kLiftTuneUpperDeg = 1200.0;
 // Up steps fight gravity, so they get more volts than down steps, which it
 // helps.
 constexpr double kLiftTuneUpVolts = 8.0;
@@ -291,9 +302,9 @@ constexpr std::uint32_t kLiftTestDwellMs = 500;
 // keeps the L number, and from a level higher than the new goal has goes to
 // its top one. Re-measured 2026-12-04; tools/sim/js/macros.js holds a copy.
 PresetLadder ladder({
-    {"ALLIANCE", {0, 150, 282, 540, 730, 940, 1105}},
-    {"MEDIUM", {0, 280, 360, 560, 775, 990}},
-    {"CENTER", {0, 330, 480, 680, 890, 1095}},
+    {"ALLIANCE", {0, 175, 305, 490, 720, 945, 1150}},
+    {"MEDIUM", {0, 240, 410, 580, 800, 1000, 1185}},
+    {"CENTER", {0, 360, 485, 670, 875, 1100}},
 });
 constexpr int kBottomLevel = 0; // on the bottom switch, where autoClaw picks up pins
 
@@ -496,6 +507,10 @@ struct AutonClaw {
     // first time the sensor reads this or closer, at any speed. None, and it
     // grabs on the lead as driver control does (kGrabMm).
     std::optional<std::int32_t> grabMm;
+    // Whether the pin it grabbed is still to be lifted off the floor,
+    // kGrabLiftDelayMs after the grab, as driver control's grab does
+    // (liftOffFloor()).
+    bool liftPending = false;
 };
 
 AutonClaw autonClaw;
@@ -711,14 +726,28 @@ void endAutonClaw(const char* why) {
     if (!autonClaw.on) return;
     autonClaw.on = false;
     autonClaw.grabMs.reset();
+    autonClaw.liftPending = false;
     sapphirelib::auton::setSpeedLimit(kDriveFullVolts);
     leds::showAutoClaw(false);
     sapphirelib::telemetry::event("macro", "auto_claw,on=0,%s", why);
 }
 
+void sendLift(double deg);
+
+/// After an autonomous grab, as driver control's grab does (Bottom lift in
+/// macros.hpp): with the claw shut at the bottom level, the lift up to
+/// kBottomClosedLiftDeg, the pin off the floor. Not if the routine has sent
+/// the lift anywhere else since.
+void liftOffFloor() {
+    if (!state.clawClosed || ladder.level() != kBottomLevel) return;
+    if (lift.target() > ladder.levelPosition(kBottomLevel) + kLiftToleranceDeg) return;
+    sendLift(kBottomClosedLiftDeg);
+    sapphirelib::telemetry::event("macro", "grab_lift,auton");
+}
+
 /// One look at the claw for setAutoClaw()'s mode, from its task, with
 /// autonClawMutex() held: autoClaw's arming and grab as update() does them,
-/// then the mode's end.
+/// the pin lifted off the floor, then the mode's end.
 void autonClawStep(std::uint32_t now) {
     if (!autonClaw.on) return;
     if (sapphirelib::motion::competitionModeChanged(autonClaw.startStatus,
@@ -737,7 +766,14 @@ void autonClawStep(std::uint32_t now) {
         state.clawClosed = true;
         claw.set(true, now);
         autonClaw.grabMs = now;
+        autonClaw.liftPending = true;
         noteGrab(aim, autonClaw.grabMm);
+    }
+    // the jaws shut on the pin before it leaves the floor, then up off it
+    if (autonClaw.liftPending && autonClaw.grabMs &&
+        sapphirelib::elapsedMs(*autonClaw.grabMs, now) >= kGrabLiftDelayMs) {
+        autonClaw.liftPending = false;
+        liftOffFloor();
     }
     if (autonClaw.grabMs && sapphirelib::elapsedMs(*autonClaw.grabMs, now) >= kClawSpeedOffDelayMs) {
         endAutonClaw("grabbed");
@@ -1215,6 +1251,12 @@ void setClawClosed(bool closed) {
         clawLoaded.set(pieceInClaw(clawSensor.get_distance()), now);
         // A grab let go of before setAutoClaw()'s delay leaves it on.
         autonClaw.grabMs.reset();
+        // As driver control's: opening the claw at the bottom sends the lift
+        // down from where a grab holds it, ready for the next pin.
+        if (ladder.level() == kBottomLevel &&
+            std::fabs(lift.target() - kBottomClosedLiftDeg) < 1.0) {
+            sendLift(ladder.levelPosition(kBottomLevel));
+        }
     }
     state.clawClosed = closed;
     claw.set(closed, now);
@@ -1311,7 +1353,10 @@ void setLiftLevel(Goal goal, int level) {
         SAPPHIRELIB_LOG_WARN("macros", "setLiftLevel(): %s has no L%d, so L%d", ladder.tableName(),
                              level, ladder.levelNumber());
     }
-    sendLift(ladder.levelPosition());
+    // As driver control's: at the bottom with the claw shut, it stops off the
+    // floor (kBottomClosedLiftDeg); with it open, all the way down.
+    sendLift(ladder.level() == kBottomLevel && state.clawClosed ? kBottomClosedLiftDeg
+                                                                : ladder.levelPosition());
     updateLiftGauge(levelDegBefore);
     // As "mech" logs them: the goal's index and its table's entry.
     sapphirelib::telemetry::event("macro", "lift_level,mode=%d,level=%d", static_cast<int>(table),
@@ -1327,7 +1372,27 @@ double liftLevelDeg() { return ladder.levelPosition(); }
 
 double liftScoreDeg() { return scoreDipDeg(); }
 
-bool waitForLift(std::uint32_t timeoutMs) { return lift.waitUntilSettled(timeoutMs); }
+bool waitForLift(std::uint32_t timeoutMs) {
+    const std::uint32_t startMs = pros::millis();
+    double stillAt = lift.position();
+    std::uint32_t stillSinceMs = startMs;
+    while (true) {
+        if (lift.settled()) return true;
+        const std::uint32_t nowMs = pros::millis();
+        const double position = lift.position();
+        if (!(std::fabs(position - stillAt) <= kLiftStillDeg)) {
+            stillAt = position;
+            stillSinceMs = nowMs;
+        } else if (nowMs - stillSinceMs >= kLiftStillMs &&
+                   std::fabs(lift.target() - position) <= kLiftStillReachDeg) {
+            sapphirelib::telemetry::event("macro", "lift_still,short_deg=%.1f",
+                                          lift.target() - position);
+            return true;
+        }
+        if (timeoutMs > 0 && nowMs - startMs >= timeoutMs) return false;
+        pros::delay(kLiftPeriodMs);
+    }
+}
 
 std::uint32_t scoreCount() { return scoresReleased.load(); }
 

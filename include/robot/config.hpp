@@ -47,11 +47,16 @@ constexpr std::uint8_t kImu = 7;
 // page, facing 0, driving forward must raise Y, and pushing the robot to its
 // right by hand must raise X (a tank can't strafe). Negate whichever one goes
 // the wrong way.
-// The horizontal wheel reads positive moving left (team, 2026-11-28), so it's
-// reversed here to read positive moving right. The vertical one's sign is
-// unchecked.
+// The horizontal wheel read positive moving left on 2026-11-28, so it was
+// reversed (-10). By SL000154-157 (2026-12-09) it read the other way round:
+// every in-place turn put 6.5in of sideways travel per radian into the pose
+// (0.4in in SL000121-138), and the robot ended the Triple Pin's first leg
+// 12in past where odometry had it. With it unreversed, the wall readings fit
+// odometry alone to 0.8in (median, all four logs) instead of 6.6in. Something
+// on the robot changed in between (the sensor remounted or swapped?): if
+// it's put back, this goes back to -10. Check with the push test above.
 constexpr std::int8_t kVerticalTracking = 13;
-constexpr std::int8_t kHorizontalTracking = -10;
+constexpr std::int8_t kHorizontalTracking = 10;
 
 // --- Lift and claw (macros.cpp) ---
 // The lift's motors, all driven together, as many as the lift has: add or
@@ -170,8 +175,11 @@ constexpr double kHorizontalWheelDiameterIn = 1.969;
 // phantom travel into the pose. TODO: check once on the robot: on the Odom
 // page, spin in place a few turns and watch x/y, which should barely move;
 // or run "Calibrate Offsets" and compare its signs with these.
-constexpr double kVerticalWheelOffsetIn = 1.0218361703660983;
-constexpr double kHorizontalWheelOffsetIn = 3.3940415106894424;
+// The horizontal one's 3.05 is from the logs, not Calibrate Offsets: the
+// in-place turns of SL000121-138 (3.0) and SL000155-156 (3.1, its sign
+// corrected).
+constexpr double kVerticalWheelOffsetIn = 1.081640550823353;
+constexpr double kHorizontalWheelOffsetIn = 3.410359314017805;
 
 // Where each localization distance sensor's face sits, measured from the
 // tracking center (see DistanceSensorMount): inches forward (negative is

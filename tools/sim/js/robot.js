@@ -288,6 +288,7 @@
       startSpreadIn: 2.0,
       sensorLatencyMs: 30.0,
       minConfidence: 20,
+      minObjectSize: 45,
       maxTurnRateDegPerS: 200.0,
       headingSigmaDeg: 0.5,
       turnJitterMs: 10.0,
@@ -345,8 +346,9 @@
 
   class MonteCarloLocalizer {
     /**
-     * `sensors` is one function per sensor returning { mm, confidence }, like
-     * pros::Distance; `mounts` their mounts, in the same order.
+     * `sensors` is one function per sensor returning { mm, confidence, size }, like
+     * pros::Distance (size is get_object_size(), -1 or absent for unknown); `mounts` their mounts,
+     * in the same order.
      */
     constructor(odometry, sensors, mounts, map, config, clock) {
       this.odometry = odometry;
@@ -434,6 +436,8 @@
       for (let s = 0; s < this.sensors.length; ++s) {
         const raw = this.sensors[s]();
         let r = L.distanceReadingFromMm(raw.mm, raw.confidence, config.minConfidence, config.filter.beam);
+        // monte_carlo_localizer.cpp: off something too small to be a wall (minObjectSize)
+        if (!L.objectSizeAccepted(raw.size === undefined ? -1 : raw.size, config.minObjectSize)) r.valid = false;
         if (spinning) r.valid = false;
         const ray = L.sensorRay(0.0, 0.0, beamHeadingDeg, this.filter.sensors[s]);
         const closingSpeed = velocityX * ray.dirX + velocityY * ray.dirY;
@@ -840,6 +844,12 @@
 
   // --- motion::TankTrajectoryFollower (tank_tracking.cpp) -----------------------------
 
+  // tank_tracking.cpp's: the plan only waits while its reference moves this fast (in/s), and a hold
+  // slower than both stands still (TrajectoryFollowConfig::stallMs)
+  const kMinPauseSpeedInPerS = 6.0;
+  const kStillInPerS = 1.0;
+  const kStillDegPerS = 3.0;
+
   class TankTrajectoryFollower {
     /** forwardHold, turnHold: the PIDs that hold the last point (the drive and turn PIDs). */
     constructor(forwardHold, turnHold) {
@@ -867,6 +877,8 @@
       this.pieceFirstSection = 0;
       this.pieceStartIn = 0.0;
       this.chainEnded = false;
+      this.chainedOut = false;
+      this.holdMovingMs = nowMs;
       this.holds.forward.reset();
       this.holds.turn.reset();
     }
@@ -874,8 +886,10 @@
     update(pose, velocity, nowMs) {
       const dtS = this.started ? (nowMs - this.lastMs) / 1000.0 : 0.0;
       this.lastMs = nowMs;
+      // the plan only waits while its reference moves (kMinPauseSpeedInPerS, tank_tracking.cpp)
+      const referenceMoving = Math.abs(this.trajectory.sample(this.referenceTimeS).forwardInPerS) >= kMinPauseSpeedInPerS;
       const clock = this.started
-        ? T.advanceTrajectoryClock(this.referenceTimeS, dtS, this.lastAlongTrackIn, this.config.maxLagIn)
+        ? T.advanceTrajectoryClock(this.referenceTimeS, dtS, this.lastAlongTrackIn, referenceMoving ? this.config.maxLagIn : 0.0)
         : { tS: 0.0, paused: false };
       this.started = true;
       this.referenceTimeS = clock.tS;
@@ -900,6 +914,7 @@
 
       const trajectory = this.trajectory;
       const holding = this.referenceTimeS >= trajectory.durationS();
+      const holdStarted = holding && this.wasHolding;
       if (holding && !this.wasHolding) {
         this.holds.forward.reset();
         this.holds.turn.reset();
@@ -943,6 +958,20 @@
       const within = holding && Math.abs(errors.forwardIn) <= this.config.positionErrorThresholdIn &&
         headingErrorDeg <= this.config.headingErrorThresholdDeg;
       this.reason = this.tracker.update(within, nowMs);
+      // chained: past the plan's end and close enough along the heading, it ends into the next motion
+      // without settling (TrajectoryFollowConfig::chain)
+      if (this.config.chain && holding && this.reason === 'running' && Math.abs(errors.forwardIn) <= this.config.chainErrorIn) {
+        this.reason = 'settled';
+        this.chainedOut = true;
+      }
+      // a hold whose robot stands still short of settling gives up (TrajectoryFollowConfig::stallMs)
+      if (holding) {
+        const moving = Math.abs(errors.forwardRateInPerS) >= kStillInPerS || Math.abs(errors.headingRateDegPerS) >= kStillDegPerS;
+        if (!holdStarted || moving) this.holdMovingMs = nowMs;
+        if (this.reason === 'running' && !within && this.config.stallMs > 0 && nowMs - this.holdMovingMs >= this.config.stallMs) {
+          this.reason = 'timeout';
+        }
+      }
       this.progress = { running: this.reason === 'running', section, distanceIn: this.pieceStartIn + reference.sIn,
         timeS: referenceTimeS, paused: clock.paused, piece: this.piece };
       return { referenceTimeS, reference, feedforward, volts, errors, paused: clock.paused, holding, section,
@@ -1803,7 +1832,7 @@
         }
         yield;
       }
-      if (!handedOff) this.stop();
+      if (!handedOff && !follower.chainedOut) this.stop();
       this.target = null;
       const result = follower.result();
       if (handedOff) {

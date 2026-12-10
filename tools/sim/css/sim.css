@@ -570,7 +570,7 @@ table.data-table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
 .path-table .heading-cell input[type="checkbox"] { accent-color: var(--accent); }
 .path-table .actions { display: flex; gap: 4px; justify-content: flex-end; }
 .act-dot { display: inline-block; width: 6px; height: 6px; margin-left: 4px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
-.point-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px; }
+.point-actions { display: grid; justify-items: start; gap: 8px; margin-top: 8px; }
 .mech-select {
   padding: 2px 4px;
   border: 1px solid var(--border);
@@ -599,6 +599,7 @@ table.data-table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
 .limit-grid .h { color: var(--muted); font-size: 0.78rem; text-align: center; }
 .limit-grid .num-input { width: 100%; }
 .mini-seg button { padding: 2px 9px; font-size: 0.8rem; }
+.point-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .path-chart { width: 100%; height: 130px; display: block; }
 .code.paste { white-space: pre; width: 100%; resize: vertical; color: var(--ink); font-family: var(--font-data); }
 

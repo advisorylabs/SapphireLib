@@ -44,6 +44,15 @@ struct LocalizerConfig {
     std::int32_t minConfidence = 20;
 
     /**
+     * readings off something smaller than this (pros::Distance::get_object_size(), 0 to 400) are
+     * skipped: a Pin, a Cup, a Goal with a Pin in it. 96671H's field wall read 57 to 138, Goals
+     * with a Pin and Cup stacks 32 to 39, and a lone Pin wasn't seen at all (SL000139-153). A
+     * size the sensor can't give (-1) passes. Only update()'s readings: wall resets and
+     * calibrateMounts() read a wall up close, which nothing measured yet. 45 by default; 0 is off
+     */
+    std::int32_t minObjectSize = 45;
+
+    /**
      * skip the sensors while turning faster than this, in degrees per second. Mid-spin, a beam
      * sweeps across whatever it's pointed at while the sensor measures. Prediction keeps running
      */

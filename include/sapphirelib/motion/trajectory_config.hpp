@@ -180,6 +180,30 @@ struct TrajectoryFollowConfig {
     double maxLagIn = 4.0;
 
     /**
+     * a tank's hold on the last point gives up (timed out) once the robot has stood still (under
+     * 1 in/s and 3 deg/s) for this long short of settling, in milliseconds, instead of pushing on
+     * to the overtime: a robot pressed against a goal, or creeping under the motors' static
+     * friction, isn't getting there. The Triple Pin's holds pushed a goal at 6-9V for the whole
+     * 1.5s overtime, three times a run, and crept 0.1 in/s at 1.2V on another (SL000173-179). 0
+     * holds to the overtime. 300 by default
+     */
+    std::uint32_t stallMs = 300;
+
+    /**
+     * end into the next motion instead of holding the last point (a tank's, for a turn in place
+     * after it): once the plan has ended and the robot is within chainErrorIn along its heading,
+     * whatever its heading, the follow ends settled at once, still moving, with the motors kept on
+     * that tick's volts for the next motion to take over, as a chained motion leaves them
+     * (Options::chain). Further out it holds as usual until it gets there (or stalls, or the
+     * overtime runs out), then ends the same way. The hold before Triple Pin's last turn settled
+     * for up to 1.2s (SL000174-179). Never chain a routine's last motion. False by default
+     */
+    bool chain = false;
+
+    /** how close along its heading a chained follow ends, in inches (see chain). 3 by default */
+    double chainErrorIn = 3.0;
+
+    /**
      * what to drive next, for a trajectory that ends moving (TrajectoryOptions::endSpeedInPerS):
      * called as the plan reaches that end, with the trajectory that's ending, and the robot carries
      * straight on into whichever trajectory it returns, without stopping. That one must continue

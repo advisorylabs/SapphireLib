@@ -95,6 +95,28 @@ test('a bump odometry never saw is corrected', () => {
   assert.ok(mcl.end.corrected < 1.0, `MCL ends ${mcl.end.corrected}`);
 });
 
+test('a sensor reports the size of what it sees: the wall, a Goal with a Pin, nothing measured', () => {
+  const settings = W.defaultSettings();
+  settings.elements = [
+    { name: 'goal', minXIn: -2, minYIn: 20, maxXIn: 2, maxYIn: 24, objectSize: 35 },
+    { name: 'loader', minXIn: 30, minYIn: -2, maxXIn: 34, maxYIn: 2, objectSize: -1 },
+    { name: 'generic', minXIn: -34, minYIn: -2, maxXIn: -30, maxYIn: 2 },
+  ];
+  const world = new W.World(settings, { xIn: 0, yIn: 0, headingDeg: 0 });
+  const L = require('../js/mcl.js');
+  // from the field's middle, facing headingDeg
+  const size = (headingDeg) => {
+    const ray = L.sensorRay(0, 0, headingDeg, L.mount(0, 0, 0));
+    return world.objectSizeAt(ray, world.map.castRayIn(ray.xIn, ray.yIn, ray.dirX, ray.dirY));
+  };
+  assert.equal(size(0), 35, 'the Goal ahead');
+  assert.equal(size(180), settings.wallObjectSize, 'the wall behind');
+  assert.equal(size(90), -1, 'a Loader: not measured');
+  assert.equal(size(270), settings.elementObjectSize, 'an element without its own size');
+  // and the localizer leaves the Goal's reading out
+  assert.ok(!L.objectSizeAccepted(35, R.localizerConfig().minObjectSize));
+});
+
 test('field elements missing from the map are shrugged off as outliers', () => {
   const mcl = runRoutine(ROUTINES[0], (o) => { o.world.elements = W.exampleElements(); });
   assert.ok(mcl.worst < 2.0, `worst ${mcl.worst}`);

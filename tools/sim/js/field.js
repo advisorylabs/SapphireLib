@@ -230,7 +230,10 @@
       minXIn: Math.min(...outline.map((p) => p[0])), minYIn: Math.min(...outline.map((p) => p[1])),
       maxXIn: Math.max(...outline.map((p) => p[0])), maxYIn: Math.max(...outline.map((p) => p[1])),
     });
-    return [...field.goals, ...field.loaders].map((e) => box(e.name, e.outline));
+    // what the distance sensors read as their size (world.js's objectSize): a Goal with a Pin in
+    // it 32 to 39 (SL000151-153); the center Goal and the Loaders aren't measured (-1)
+    const sizeOf = (e) => (e.kind && e.kind !== 'center' ? 35 : -1);
+    return [...field.goals, ...field.loaders].map((e) => Object.assign(box(e.name, e.outline), { objectSize: sizeOf(e) }));
   }
 
   // -- the robot's footprint --
@@ -276,26 +279,150 @@
     return true;
   }
 
+  // -- the robot's outline, goal aligner and all --
+
   /**
-   * What a footprint (footprint()'s corners) hits: the names of the Goals and Loaders it overlaps,
-   * and 'wall' if a corner is past one. A robot flush against a wall is fine.
+   * The robot's shape, from a world's settings: robotWidthIn across, robotLengthIn front to back,
+   * its front edge robotFrontIn ahead of the tracking center (absent: half the length, centered),
+   * and the goal aligner, a notch in the middle of the front edge alignerWidthIn across and
+   * alignerDepthIn deep (a semicircle when the depth is half the width; 0 across is none).
    */
-  function footprintHits(corners, field) {
+  function robotShape(settings) {
+    const widthIn = settings.robotWidthIn;
+    const lengthIn = settings.robotLengthIn;
+    const frontIn = Number.isFinite(settings.robotFrontIn) ? settings.robotFrontIn : lengthIn / 2;
+    const alignerWidthIn = Math.max(0, Math.min(settings.alignerWidthIn || 0, widthIn));
+    const alignerDepthIn = alignerWidthIn > 0 ? Math.max(0, Math.min(settings.alignerDepthIn || 0, lengthIn)) : 0;
+    return { widthIn, lengthIn, frontIn, alignerWidthIn, alignerDepthIn };
+  }
+
+  /** A plain box of a shape, for the callers that give a width and a length. */
+  function boxShape(widthIn, lengthIn) {
+    return { widthIn, lengthIn, frontIn: lengthIn / 2, alignerWidthIn: 0, alignerDepthIn: 0 };
+  }
+
+  const kAlignerSteps = 16;
+
+  /**
+   * The outline in the robot's own frame, [[rightIn, forwardIn]] from the tracking center, round
+   * from the back left corner: up the left side, along the front with the aligner's arc cut into
+   * it, and down the right side.
+   */
+  function robotOutlineLocal(shape) {
+    const halfW = shape.widthIn / 2;
+    const front = shape.frontIn;
+    const back = shape.frontIn - shape.lengthIn;
+    const points = [[-halfW, back], [-halfW, front]];
+    const a = shape.alignerWidthIn / 2;
+    if (a > 0 && shape.alignerDepthIn > 0) {
+      for (let k = 0; k <= kAlignerSteps; ++k) {
+        const t = Math.PI - (Math.PI * k) / kAlignerSteps;
+        points.push([a * Math.cos(t), front - shape.alignerDepthIn * Math.sin(t)]);
+      }
+    }
+    points.push([halfW, front], [halfW, back]);
+    return points;
+  }
+
+  /** The robot's outline on the field at a pose (robotOutlineLocal(), turned and moved there). */
+  function robotOutline(pose, shape) {
+    const a = pose.headingDeg * kDegToRad;
+    const fx = Math.sin(a);
+    const fy = Math.cos(a);
+    return robotOutlineLocal(shape).map(([r, f]) => [pose.xIn + r * fy + f * fx, pose.yIn - r * fx + f * fy]);
+  }
+
+  // twice the signed area of p, q, r: positive when r is left of p -> q
+  const cross3 = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+
+  // whether two segments cross through each other; touching, or lying along each other, doesn't count
+  function segmentsCross(p, q, r, s) {
+    const e1 = 1e-6 * Math.hypot(s[0] - r[0], s[1] - r[1]);
+    const e2 = 1e-6 * Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const d1 = cross3(r, s, p);
+    const d2 = cross3(r, s, q);
+    const d3 = cross3(p, q, r);
+    const d4 = cross3(p, q, s);
+    return ((d1 > e1 && d2 < -e1) || (d1 < -e1 && d2 > e1)) && ((d3 > e2 && d4 < -e2) || (d3 < -e2 && d4 > e2));
+  }
+
+  function distanceToSegment(x, y, p, q) {
+    const ex = q[0] - p[0];
+    const ey = q[1] - p[1];
+    const lengthSq = ex * ex + ey * ey;
+    const t = lengthSq > 0 ? Math.max(0, Math.min(1, ((x - p[0]) * ex + (y - p[1]) * ey) / lengthSq)) : 0;
+    return Math.hypot(x - (p[0] + t * ex), y - (p[1] + t * ey));
+  }
+
+  // whether a point is inside an outline of any shape, by more than a hair: one on an edge isn't
+  function strictlyInside(outline, x, y) {
+    let inside = false;
+    for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+      const p = outline[i];
+      const q = outline[j];
+      if (distanceToSegment(x, y, q, p) <= 1e-4) return false;
+      if ((p[1] > y) !== (q[1] > y) && x < ((q[0] - p[0]) * (y - p[1])) / (q[1] - p[1]) + p[0]) inside = !inside;
+    }
+    return inside;
+  }
+
+  /**
+   * Whether two outlines overlap, either of any shape (overlaps() is for convex ones; the aligner's
+   * notch isn't): an edge of one crosses an edge of the other, or a corner of one is inside the
+   * other. Touching isn't overlapping, so a Goal resting in the aligner is fine.
+   */
+  function outlinesOverlap(a, b) {
+    for (let i = 0; i < a.length; ++i) {
+      const p = a[i];
+      const q = a[(i + 1) % a.length];
+      for (let j = 0; j < b.length; ++j) {
+        if (segmentsCross(p, q, b[j], b[(j + 1) % b.length])) return true;
+      }
+    }
+    return a.some(([x, y]) => strictlyInside(b, x, y)) || b.some(([x, y]) => strictlyInside(a, x, y));
+  }
+
+  // the middle of an outline's corners, and how far its farthest corner is: a quick rule-out
+  function circleAround(outline) {
+    const cx = outline.reduce((sum, p) => sum + p[0], 0) / outline.length;
+    const cy = outline.reduce((sum, p) => sum + p[1], 0) / outline.length;
+    return { cx, cy, r: Math.max(...outline.map(([x, y]) => Math.hypot(x - cx, y - cy))) };
+  }
+
+  /**
+   * What a robot outline (robotOutline(), or footprint()'s corners) hits: the names of the Goals
+   * and Loaders it overlaps, and 'wall' if a corner is past one. A robot flush against a wall, or
+   * with a Goal resting in its aligner, is fine.
+   */
+  function footprintHits(outline, field) {
     const hits = [];
     const limit = field.halfIn + 0.05;
-    if (corners.some(([x, y]) => Math.abs(x) > limit || Math.abs(y) > limit)) hits.push('wall');
-    for (const e of [...field.goals, ...field.loaders]) if (overlaps(corners, e.outline)) hits.push(e.name);
+    if (outline.some(([x, y]) => Math.abs(x) > limit || Math.abs(y) > limit)) hits.push('wall');
+    const robot = circleAround(outline);
+    for (const e of [...field.goals, ...field.loaders]) {
+      if (!e.around) e.around = circleAround(e.outline);
+      if (Math.hypot(robot.cx - e.around.cx, robot.cy - e.around.cy) >= robot.r + e.around.r) continue;
+      if (outlinesOverlap(outline, e.outline)) hits.push(e.name);
+    }
     return hits;
+  }
+
+  // (shape, field) or the older (widthIn, lengthIn, field): a plain box
+  function shapeAndField(args) {
+    return typeof args[0] === 'object' ? { shape: args[0], field: args[1] } : { shape: boxShape(args[0], args[1]), field: args[2] };
   }
 
   /**
    * Everything a plan's footprint runs into: [{ name, tS, pose }], the first moment it hits each
    * one, in the order it gets there. `samples` are trajectory samples ({ tS, xIn, yIn, headingDeg }).
+   * planHits(samples, shape, field) with a robotShape(), or planHits(samples, widthIn, lengthIn,
+   * field) for a plain box centered on the tracking center.
    */
-  function planHits(samples, widthIn, lengthIn, field) {
+  function planHits(samples, ...rest) {
+    const { shape, field } = shapeAndField(rest);
     const first = new Map();
     for (const s of samples) {
-      for (const name of footprintHits(footprint(s, widthIn, lengthIn), field)) {
+      for (const name of footprintHits(robotOutline(s, shape), field)) {
         if (!first.has(name)) first.set(name, { name, tS: s.tS, pose: { xIn: s.xIn, yIn: s.yIn, headingDeg: s.headingDeg } });
       }
     }
@@ -306,20 +433,64 @@
    * Where a routine starts, against SG1 (at most 18 × 18, touching the tiles and the perimeter on
    * its alliance's side of the Autonomous Line, clear of the Load Zones, one robot per Quadrant):
    * { side: 'red' | 'blue' | null (across the line), quadrant, touchingWall, loadZone (the name of
-   * one it's in, or null), oversize }. Goals and Loaders are planHits()'s, at 0 s.
+   * one it's in, or null), oversize }. Goals and Loaders are planHits()'s, at 0 s. Takes a shape
+   * or a width and length, as planHits() does.
    */
-  function startCheck(pose, widthIn, lengthIn, field) {
-    const corners = footprint(pose, widthIn, lengthIn);
+  function startCheck(pose, ...rest) {
+    const { shape, field } = shapeAndField(rest);
+    const corners = robotOutline(pose, shape);
     const sides = new Set(corners.map(([x, y]) => sideOf(x, y)));
     const touchingWall = corners.some(([x, y]) => Math.max(Math.abs(x), Math.abs(y)) >= field.halfIn - 0.5);
-    const zone = field.zones.find((z) => z.alliance && overlaps(corners, z.outline));
+    const zone = field.zones.find((z) => z.alliance && outlinesOverlap(corners, z.outline));
     return {
       side: sides.size === 1 ? [...sides][0] : null,
       quadrant: quadrantOf(pose.xIn, pose.yIn),
       touchingWall,
       loadZone: zone ? zone.name : null,
-      oversize: widthIn > 18 || lengthIn > 18,
+      oversize: shape.widthIn > 18 || shape.lengthIn > 18,
     };
+  }
+
+  // -- the goal aligner --
+
+  /**
+   * What can sit in the goal aligner: every Goal, and the Cups and standing Pins a match starts
+   * with, as { name, xIn, yIn, outline }.
+   */
+  function seatables(field) {
+    const circle = (xIn, yIn, r) => Array.from({ length: 16 }, (_, k) => {
+      const t = (2 * Math.PI * k) / 16;
+      return [xIn + r * Math.cos(t), yIn + r * Math.sin(t)];
+    });
+    const out = field.goals.map((g) => ({ name: g.name, xIn: g.xIn, yIn: g.yIn, outline: g.outline }));
+    for (const o of field.objects) {
+      if (o.kind === 'pin') out.push({ name: `${o.color || ''} Pin`.trim(), xIn: o.xIn, yIn: o.yIn, outline: circle(o.xIn, o.yIn, field.pinIn / 2) });
+      if (o.kind === 'cup') out.push({ name: 'Cup', xIn: o.xIn, yIn: o.yIn, outline: circle(o.xIn, o.yIn, field.cupIn / 2) });
+    }
+    return out;
+  }
+
+  /**
+   * Where the tracking center goes, facing headingDeg, for `object` (a seatables() entry) to sit in
+   * the goal aligner: on the robot's centerline, in as far as it goes, touching. { xIn, yIn,
+   * headingDeg, aheadIn } with aheadIn how far ahead of the tracking center the object's middle is.
+   * An object wider than the aligner rests on its corners; a narrower one at the back of its arc.
+   */
+  function seatPose(object, headingDeg, shape) {
+    const a = headingDeg * kDegToRad;
+    const fx = Math.sin(a);
+    const fy = Math.cos(a);
+    const at = (s) => ({ xIn: object.xIn - s * fx, yIn: object.yIn - s * fy, headingDeg });
+    const hits = (s) => outlinesOverlap(robotOutline(at(s), shape), object.outline);
+    // from the object in the robot's middle, overlapping, to well clear ahead of it
+    let lo = shape.frontIn - shape.lengthIn / 2;
+    let hi = shape.frontIn + circleAround(object.outline).r + 1;
+    for (let i = 0; i < 40; ++i) {
+      const mid = (lo + hi) / 2;
+      if (hits(mid)) lo = mid;
+      else hi = mid;
+    }
+    return Object.assign(at(hi), { aheadIn: hi });
   }
 
   function inside(outline, xIn, yIn) {
@@ -381,7 +552,7 @@
    * wallFix() (wall_reset.cpp) only knows the perimeter. It checks what it can: the beam no more
    * than maxAngleDeg off square, landing cornerMarginIn clear of the corners. This checks those the
    * same way, then what it can't: a V5 Distance Sensor reads the nearest thing anywhere in its
-   * beam's cone (BeamModel::coneHalfAngleDeg, 15 degrees either side), so a Goal, a Loader, a Cup
+   * beam's cone (BeamModel::coneHalfAngleDeg, 3 degrees either side), so a Goal, a Loader, a Cup
    * or a standing Pin anywhere in the cone reads short of the wall, and a reading a couple of
    * inches short passes maxJumpIn and moves the robot by that much. The Toggles count too: the
    * Triple Pin routine's back sensor read the wall about 3in long off one (SL000040), so a cone
@@ -390,12 +561,12 @@
    * included.
    *
    * `mount` is { forwardIn, rightIn, facingDeg } (DistanceSensorMount). `options`: maxAngleDeg (30)
-   * and cornerMarginIn (0) as in WallResetConfig, coneHalfAngleDeg (15), maxRangeIn (the sensor's
+   * and cornerMarginIn (0) as in WallResetConfig, coneHalfAngleDeg (3), maxRangeIn (the sensor's
    * 2000mm), toleranceIn (how much short still counts as the wall, 0.25), and objects: the Cups
    * and Pins on the field now (field.objects, the ones the robot has picked up taken out).
    */
   function wallResetCheck(field, pose, mount, options = {}) {
-    const o = Object.assign({ maxAngleDeg: 30, cornerMarginIn: 0, coneHalfAngleDeg: 15, maxRangeIn: 2000 / 25.4,
+    const o = Object.assign({ maxAngleDeg: 30, cornerMarginIn: 0, coneHalfAngleDeg: 3, maxRangeIn: 2000 / 25.4,
       toleranceIn: 0.25, objects: field.objects }, options);
     const fail = (why, extra = {}) => Object.assign({ ok: false, axis: null, why }, extra);
     const a = pose.headingDeg * kDegToRad;
@@ -478,9 +649,15 @@
     sideOf,
     footprint,
     overlaps,
+    robotShape,
+    robotOutlineLocal,
+    robotOutline,
+    outlinesOverlap,
     footprintHits,
     planHits,
     startCheck,
+    seatables,
+    seatPose,
     wallResetCheck,
     describe,
   };

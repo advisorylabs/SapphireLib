@@ -79,8 +79,9 @@
  * start of autonomous is a grab on it: the claw closes and the lift rises to
  * 75 (grabPreload(), ahead of the routine). Driver control's start leaves the
  * claw as it is, open if autonomous never ran, so a match's driver control
- * carries on from wherever autonomous left it. At any other level the claw
- * doesn't move the lift.
+ * carries on from wherever autonomous left it. Autonomous does the same
+ * (setAutoClaw()'s grab, setClawClosed(false), setLiftLevel(goal, 0)). At any
+ * other level the claw doesn't move the lift.
  *
  * clawSpeed: while it's on, no drive wheel gets more than kClawSpeedVolts
  * (macros.cpp, see driveMaxVolts()), so the robot drives slower, and autoClaw
@@ -205,7 +206,9 @@ bool debug();
 /// Closes the claw (true) or opens it (false). Opening disarms autoClaw until
 /// the sensor sees the pin gone, as R1 does, so driver control's first ticks
 /// (or setAutoClaw()'s) don't close it again on a pin autonomous just let go
-/// of.
+/// of. Opening it at the bottom with the lift at 75 degrees sends the lift
+/// down, as R1 does (Bottom lift); closing it doesn't lift it (only
+/// grabPreload() and setAutoClaw()'s grab do, as autonomous's grabs).
 void setClawClosed(bool closed);
 
 /// Whether the claw is closed, or about to be: what it was last told.
@@ -239,12 +242,12 @@ void grabPreload();
 /// motion from the next one on runs at no more than clawSpeed's volts
 /// (kClawSpeedVolts in macros.cpp, through auton::setSpeedLimit()), and the
 /// claw closes on a pin by itself, firing as early as the robot's speed says
-/// it must, as autoClaw does: the claw open and armed, and the lift sent to
-/// the bottom (setLiftLevel(goal, 0)) and down there. A task of its own
-/// watches the sensor every 10ms, so it grabs in the middle of a motion. The
-/// lift stays down after
-/// a grab (driver control's 75 degrees is update()'s): raise it with
-/// setLiftLevel().
+/// it must, as autoClaw does: it only grabs with the claw open and armed and
+/// the lift at the bottom (setLiftLevel(goal, 0)) and down there. A task of
+/// its own watches the sensor every 10ms, so it grabs in the middle of a
+/// motion. After a grab at the bottom the lift rises to 75 degrees, the pin
+/// off the floor, as driver control's grab does (Bottom lift); raise it
+/// further with setLiftLevel().
 ///
 /// Without grabMm it grabs on autoClaw's lead, as driver control does: early
 /// enough at the robot's speed for the jaws to shut with the pin at kGrabMm
@@ -307,8 +310,9 @@ enum class Goal : std::uint8_t { alliance, medium, center };
 /// it does, L9 to any goal's top, with a warning on the terminal. Driver
 /// control carries on from this goal and level, as if R1, L1, L2 and RIGHT
 /// had picked them. At the
-/// bottom, the lift goes all the way down whether the claw is closed or not
-/// (driver control then lifts it to 75 degrees if it is, see Bottom lift).
+/// bottom it stops at 75 degrees with the claw closed, the pin off the floor,
+/// and goes all the way down with it open, as in driver control (Bottom
+/// lift).
 /// Sending it up shows the LEDs' LiftGauge for a second (leds.hpp), as L1
 /// does in driver control.
 void setLiftLevel(Goal goal, int level);
@@ -330,7 +334,8 @@ double liftLevelDeg();
 double liftScoreDeg();
 
 /// Waits until the lift is within 15 motor degrees of where setLiftLevel()
-/// or setLiftDeg() last sent it, or `timeoutMs` runs out (0 for no limit,
+/// or setLiftDeg() last sent it, has stopped within 30 (150ms still: a stack's
+/// weight holds it short), or `timeoutMs` runs out (0 for no limit,
 /// never in a match). Returns whether it got there: false if it's held up,
 /// or every lift motor is unplugged. Blocks, so autonomous only.
 bool waitForLift(std::uint32_t timeoutMs);

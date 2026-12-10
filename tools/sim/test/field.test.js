@@ -127,6 +127,37 @@ test('the world gets the Goals and Loaders as boxes', () => {
   assert.ok(boxes.every((b) => b.minXIn < b.maxXIn && b.minYIn < b.maxYIn));
 });
 
+test('the goal aligner: a Goal resting in it isn\'t a hit, and a Pin goes in to the back of its arc', () => {
+  const shape = F.robotShape({ robotWidthIn: 13.75, robotLengthIn: 17, robotFrontIn: 8.35, alignerWidthIn: 5, alignerDepthIn: 2.5 });
+  const box = F.robotShape({ robotWidthIn: 13.75, robotLengthIn: 17, robotFrontIn: 8.35 });
+  // a box is its four corners; the aligner's arc adds 17 points between the front ones
+  assert.equal(F.robotOutlineLocal(box).length, 4);
+  assert.equal(F.robotOutlineLocal(shape).length, 21);
+  const objects = F.seatables(field);
+  const goal = objects.find((o) => o.name === 'red goal (left)');
+  const hitsGoal = (pose) => F.planHits([Object.assign({ tS: 0 }, pose)], shape, field).some((h) => h.name === goal.name);
+  for (const heading of [0, 45, 270]) {
+    const seat = F.seatPose(goal, heading, shape);
+    assert.ok(!hitsGoal(seat), `seated at ${heading}`);
+    const a = (heading * Math.PI) / 180;
+    assert.ok(hitsGoal({ xIn: seat.xIn + 0.1 * Math.sin(a), yIn: seat.yIn + 0.1 * Math.cos(a), headingDeg: heading }),
+      `0.1in further in at ${heading}`);
+    // a flat front stops it further out
+    assert.ok(F.seatPose(goal, heading, box).aheadIn > seat.aheadIn);
+  }
+  // across the flats the Goal (5.61in) is wider than a 5in aligner, so it rests on the aligner's
+  // corners: its middle 10.24in ahead of the tracking center, against a flat front's 8.35 + 2.805
+  assert.ok(near(F.seatPose(goal, 0, shape).aheadIn, 10.236, 0.01));
+  assert.ok(near(F.seatPose(goal, 0, box).aheadIn, 11.155, 0.01));
+  // a Pin (1.6in) goes all the way in, to the back of the arc: 8.35 - 2.5 + 0.8
+  const pin = objects.find((o) => /Pin$/.test(o.name));
+  assert.ok(near(F.seatPose(pin, 90, shape).aheadIn, 6.65, 0.02));
+  // the width-and-length calls are a box centered on the tracking center, as before
+  const pose = { tS: 0, xIn: -47, yIn: -20, headingDeg: 180 };
+  assert.deepEqual(F.planHits([pose], 15, 15, field), F.planHits([pose], F.robotShape({ robotWidthIn: 15, robotLengthIn: 15 }), field));
+  assert.deepEqual(F.planHits([pose], 15, 15, field).map((h) => h.name), ['red goal (left)']);
+});
+
 // wallResetCheck(): config.hpp's left sensor and front one, for the cases below
 const kLeft = { forwardIn: -0.85, rightIn: -4.88, facingDeg: 270 };
 const kFront = { forwardIn: 0.59, rightIn: 3.99, facingDeg: 0 };
@@ -147,16 +178,19 @@ test('a wall reset square to a clear stretch of wall reads the wall, and says wh
 });
 
 test('a wall reset is skipped where its cone takes in a Goal, a Cup or a Pin', () => {
-  // on the left red Goal from the north: the right sensor's cone takes in the Cups by the left wall
-  const cup = F.wallResetCheck(field, { xIn: -47.09, yIn: -16.55, headingDeg: 180 }, kRight);
+  // on the left red Goal from the north: a 15 degree cone on the right sensor takes in the Cups by
+  // the left wall. The sensor's own 3 (BeamModel::coneHalfAngleDeg, SL000021-073) passes them by
+  const at = { xIn: -47.09, yIn: -16.55, headingDeg: 180 };
+  assert.ok(F.wallResetCheck(field, at, kRight).ok);
+  const cup = F.wallResetCheck(field, at, kRight, { coneHalfAngleDeg: 15 });
   assert.ok(!cup.ok);
   assert.equal(cup.sees, 'cup');
   assert.ok(cup.shortIn > 1 && cup.shortIn < 4, `${cup.shortIn}`);
   // and the front one sees the Goal it's on
-  assert.match(F.wallResetCheck(field, { xIn: -40.09, yIn: -23.55, headingDeg: 270 }, kFront).why, /red goal \(left\)/);
+  assert.match(F.wallResetCheck(field, { xIn: -40.09, yIn: -23.55, headingDeg: 270 }, kFront, { coneHalfAngleDeg: 15 }).why, /red goal \(left\)/);
   // a standing Pin in the cone, until it's picked up
   const spot = { xIn: -47.09, yIn: -28.85, headingDeg: 0 };
-  assert.match(F.wallResetCheck(field, spot, kBack, { objects: pinsGone([-T, -T]) }).why, /pin/);
+  assert.match(F.wallResetCheck(field, spot, kBack, { objects: pinsGone([-T, -T]), coneHalfAngleDeg: 15 }).why, /pin/);
   assert.ok(F.wallResetCheck(field, spot, kBack, { objects: pinsGone([-T, -T], [-2 * T, -2 * T]) }).ok);
 });
 
@@ -171,11 +205,16 @@ test('a wall reset is skipped on a Toggle, near a corner, too steep or out of ra
 });
 
 test('a wall reset off square reads the wall short across its cone', () => {
-  // 10 degrees off at 18in: the cone's nearest point on the wall is 18(1 - cos 10) closer
-  const r = F.wallResetCheck(field, { xIn: -42.79, yIn: -47.09, headingDeg: 260 }, kLeft, { toleranceIn: 0.1 });
+  // 10 degrees off at 18in, with a 15 degree cone: its nearest point on the wall is 18(1 - cos 10)
+  // closer
+  const r = F.wallResetCheck(field, { xIn: -42.79, yIn: -47.09, headingDeg: 260 }, kLeft, { toleranceIn: 0.1, coneHalfAngleDeg: 15 });
   assert.ok(!r.ok);
   assert.match(r.why, /reads the wall .* short at this angle/);
   assert.ok(near(r.shortIn, r.wallIn * (1 - Math.cos(10 * Math.PI / 180)), 0.05), `${r.shortIn}`);
   // allowed a little more, it passes
-  assert.ok(F.wallResetCheck(field, { xIn: -42.79, yIn: -47.09, headingDeg: 260 }, kLeft, { toleranceIn: 0.5 }).ok);
+  assert.ok(F.wallResetCheck(field, { xIn: -42.79, yIn: -47.09, headingDeg: 260 }, kLeft, { toleranceIn: 0.5, coneHalfAngleDeg: 15 }).ok);
+  // the sensor's own 3 degree cone reaches 7 degrees off square: 0.15in short, inside the default
+  // 0.25in
+  const own = F.wallResetCheck(field, { xIn: -42.79, yIn: -47.09, headingDeg: 260 }, kLeft);
+  assert.ok(own.ok && near(own.shortIn, own.wallIn * (1 / Math.cos(10 * Math.PI / 180) - 1 / Math.cos(7 * Math.PI / 180)) * Math.cos(10 * Math.PI / 180), 0.05), `${own.shortIn}`);
 });

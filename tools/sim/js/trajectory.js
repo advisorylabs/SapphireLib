@@ -93,7 +93,7 @@
 
   function followConfig(c = {}) {
     return Object.assign({ positionErrorThresholdIn: 1.0, headingErrorThresholdDeg: 2.0, settleTimeMs: 200,
-      overtimeMs: 1500, maxLagIn: 4.0, next: null }, c);
+      overtimeMs: 1500, maxLagIn: 4.0, stallMs: 300, chain: false, chainErrorIn: 3.0, next: null }, c);
   }
 
   function hasHeading(w) {

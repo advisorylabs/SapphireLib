@@ -377,6 +377,101 @@ void testFollowerOnAUnicycle() {
     }
 }
 
+// the follower fed a pose of the test's own each 10ms tick: on the reference while onPlan(tS) says
+// so, otherwise standing still at stuck. tools/sim/test/tank_trajectory.test.js's feedFollower()
+struct Fed {
+    sapphirelib::motion::MotionResult result;
+    TrackingTick last;
+};
+
+template <typename OnPlan>
+Fed feedFollower(const Trajectory& trajectory, OnPlan onPlan, TrajectorySample stuck,
+                 std::uint32_t untilMs, sapphirelib::motion::TrajectoryFollowConfig config = {}) {
+    PID forwardHold(PID::Config{.gains = {.kP = 1.2, .kI = 0.0, .kD = 0.001}, .outputLimit = 12});
+    PID turnHold(PID::Config{.gains = {.kP = 0.35, .kI = 0.0, .kD = 0.0002}, .outputLimit = 12});
+    TankTrajectoryFollower follower(forwardHold, turnHold);
+    follower.begin(trajectory, kModels, config, {}, 0);
+    Fed fed;
+    double referenceS = 0.0;
+    for (std::uint32_t ms = 0; ms <= untilMs; ms += 10) {
+        TrajectorySample at = stuck;
+        double vx = 0.0;
+        double vy = 0.0;
+        double w = 0.0;
+        if (onPlan(referenceS)) {
+            at = trajectory.sample(referenceS);
+            const double r = at.headingDeg * kPi / 180.0;
+            vx = at.forwardInPerS * std::sin(r);
+            vy = at.forwardInPerS * std::cos(r);
+            w = at.omegaDegPerS;
+        }
+        fed.last = follower.update({.xIn = at.xIn, .yIn = at.yIn, .headingDeg = at.headingDeg},
+                                   {.xInPerS = vx, .yInPerS = vy, .headingDegPerS = w}, ms);
+        referenceS = fed.last.referenceTimeS;
+        if (follower.reason() != ExitReason::running) break;
+    }
+    fed.result = follower.result();
+    return fed;
+}
+
+void testHoldGivesUpStandingStill() {
+    // pressed against a goal 2in short of the point (SL000173-179's scoring legs)
+    const Trajectory straight =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 24}}}})
+            .trajectory;
+    const double durationMs = straight.durationS() * 1000.0;
+    const auto onPlan = [&](double tS) { return straight.sample(tS).yIn < 22.0; };
+    const TrajectorySample shortOf{.xIn = 0, .yIn = 22, .headingDeg = 0};
+    const Fed stalled = feedFollower(straight, onPlan, shortOf, 8000);
+    assert(stalled.result.reason == ExitReason::timedOut);
+    expectNear(stalled.result.elapsedMs, durationMs + 300, 40, "gives up 300ms after it stops");
+    expectNear(stalled.result.finalError, 2.0, 1e-9, "finalError");
+    // stallMs 0 holds to the overtime
+    const Fed held = feedFollower(straight, onPlan, shortOf, 8000, {.stallMs = 0});
+    expectNear(held.result.elapsedMs, durationMs + 1500, 20, "to the overtime");
+    // on the point it settles
+    const Fed settled = feedFollower(
+        straight, [&](double tS) { return tS < straight.durationS(); },
+        {.xIn = 0, .yIn = 24, .headingDeg = 0}, 8000);
+    assert(settled.result.reason == ExitReason::settled);
+}
+
+void testChainedFollowEndsAtThePlansEnd() {
+    // 2in short and 20 degrees off at the end: chained, it ends into the next motion at once;
+    // further out than chainErrorIn it holds until it gets there
+    const Trajectory straight =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 24}}}})
+            .trajectory;
+    const auto onPlan = [&](double tS) { return tS < straight.durationS(); };
+    const Fed chained = feedFollower(straight, onPlan, {.xIn = 0, .yIn = 22, .headingDeg = 20},
+                                     8000, {.chain = true});
+    assert(chained.result.reason == ExitReason::settled);
+    expectNear(chained.result.elapsedMs, straight.durationS() * 1000.0, 15,
+               "ends as the plan does");
+    const Fed far =
+        feedFollower(straight, [&](double tS) { return straight.sample(tS).yIn < 20.0; },
+                     {.xIn = 0, .yIn = 20, .headingDeg = 0}, 8000, {.chain = true});
+    assert(far.result.reason == ExitReason::timedOut);
+}
+
+void testPlanRunsOnAtAStop() {
+    // out, stop, and back, the robot left 4.5in short of the stop: paused there, RAMSETE's gain is
+    // 0 and the robot never closes the gap (SL000173, SL000177). The plan runs on, and waits again
+    // once the moving reference on the way back is 4in past the robot
+    const Trajectory outAndBack =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 24}},
+               .stopAtEnd = true},
+              {.waypoints = {{.xIn = 0, .yIn = 6}}}})
+            .trajectory;
+    const double stopS = outAndBack.sectionStart(1).tS;
+    const Fed run = feedFollower(
+        outAndBack, [&](double tS) { return tS < stopS; }, {.xIn = 0, .yIn = 19.5, .headingDeg = 0},
+        static_cast<std::uint32_t>(1000 + stopS * 1000));
+    assert(run.last.referenceTimeS > stopS + 0.2);
+    assert(run.last.paused);
+    expectNear(run.last.reference.yIn, 15.5, 0.6, "waiting 4in past it on the way back");
+}
+
 } // namespace
 
 int main() {
@@ -388,6 +483,9 @@ int main() {
     testLateralCap();
     testChangesEndsOnlyAtStops();
     testFollowerOnAUnicycle();
+    testHoldGivesUpStandingStill();
+    testPlanRunsOnAtAStop();
+    testChainedFollowEndsAtThePlansEnd();
     std::printf("tank_trajectory_test: all passed\n");
     return 0;
 }

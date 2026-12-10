@@ -26,6 +26,7 @@
 #include "pros/rtos.hpp"
 #include "robot/autons.hpp"
 #include "robot/config.hpp"
+#include "robot/half_turn.hpp"
 #include "robot/macros.hpp"
 #include "sapphirelib/auton/auton.hpp"
 #include "sapphirelib/motion/trajectory_config.hpp"
@@ -40,6 +41,7 @@ namespace {
 using namespace sapphirelib::auton;
 using sapphirelib::motion::TrajectorySection;
 namespace macros = robot::macros;
+namespace halfturn = robot::halfturn;
 
 void doNothing() {}
 
@@ -810,13 +812,338 @@ void skills() {
     if (!loaderOntoFirstGoal(3)) return;
     skillsFinish(4);
 }
+// Sapphire Sim path "triple pin2": 7.85 s planned with the Robot tab's models
+const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin2{
+    {.waypoints = {{.xIn = -61.8, .yIn = 0, .headingDeg = 90},
+                   {.xIn = -47.5, .yIn = -16.5, .headingDeg = 176}},
+     .constraints = {.forward = {.maxVelocity = 22, .maxAcceleration = 120}, .turn = {.maxVelocity = 120, .maxAcceleration = 300}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 2, from point 1
+const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin22{
+    {.waypoints = {{.xIn = -47.5, .yIn = -16.5, .headingDeg = 176},
+                   {.xIn = -49.5, .yIn = -6.5, .headingDeg = 120}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -36, .yIn = -15},
+                   {.xIn = -23, .yIn = -23, .headingDeg = 127}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 3, from point 4
+const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin23{
+    {.waypoints = {{.xIn = -23, .yIn = -23, .headingDeg = 270},
+                   {.xIn = -40.35, .yIn = -23.54, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 4, from point 5
+const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin24{
+    {.waypoints = {{.xIn = -40.35, .yIn = -23.54, .headingDeg = 270},
+                   {.xIn = -23, .yIn = -17.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -37, .yIn = -35},
+                   {.xIn = -49, .yIn = -49.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 5, from point 8
+const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin25{
+    {.waypoints = {{.xIn = -49, .yIn = -49.5, .headingDeg = 0},
+                   {.xIn = -49, .yIn = -39.5},
+                   {.xIn = -48, .yIn = -31, .headingDeg = 8}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+
+// in registerAutons(): selector.addRoutine("triple pin2", &triplePin2);
+// Sapphire Paths points: {"legs":["kTriplePin2","kTriplePin22","kTriplePin23","kTriplePin24","kTriplePin25"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0}},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0}},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftAfterTurn":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true}}}
+void triplePin2() {
+    setPose(-61.8, 0, 90);
+    macros::setClawClosed(true);
+    macros::setLiftLevel(macros::Goal::alliance, 1);
+    halfturn::turn(2);
+    halfturn::waitForTurn(1500);
+    followTrajectory(kTriplePin2);
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kTriplePin22, {.chain = true}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(true);
+    if (!waitUntilWaypoint(3)) return;
+    macros::setAutoClaw(false);
+    macros::setLiftLevel(macros::Goal::alliance, 2);
+    waitForMotion();
+    turnTo(270, {.chain = true});
+    followTrajectory(kTriplePin23);
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kTriplePin24, {.chain = true}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(true);
+    waitForMotion();
+    turnTo(0, {.chain = true, .minVolts = 2});
+    macros::setLiftLevel(macros::Goal::alliance, 3);
+    followTrajectory(kTriplePin25);
+    scoreOnGoal();
+}
+
+// Sapphire Sim path "SkillsNew": 25.41 s planned with the Robot tab's models
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew{
+    {.waypoints = {{.xIn = -61.8, .yIn = 0, .headingDeg = 90},
+                   {.xIn = -47.5, .yIn = -16.5, .headingDeg = 176}},
+     .constraints = {.forward = {.maxVelocity = 22, .maxAcceleration = 120}, .turn = {.maxVelocity = 120, .maxAcceleration = 300}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 2, from point 1
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew2{
+    {.waypoints = {{.xIn = -47.5, .yIn = -16.5, .headingDeg = 176},
+                   {.xIn = -49.5, .yIn = -6.5, .headingDeg = 120}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -36, .yIn = -15}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+    {.waypoints = {{.xIn = -23.5, .yIn = -24, .headingDeg = 127}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 3, from point 4
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew3{
+    {.waypoints = {{.xIn = -23.5, .yIn = -24, .headingDeg = 270},
+                   {.xIn = -40.35, .yIn = -23.54, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 4, from point 5
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew4{
+    {.waypoints = {{.xIn = -40.35, .yIn = -23.54, .headingDeg = 270},
+                   {.xIn = -23, .yIn = -17.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -37.5, .yIn = -34}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+    {.waypoints = {{.xIn = -49, .yIn = -49.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 5, from point 8
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew5{
+    {.waypoints = {{.xIn = -49, .yIn = -49.5, .headingDeg = 0},
+                   {.xIn = -49, .yIn = -39.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+    {.waypoints = {{.xIn = -48, .yIn = -31, .headingDeg = 8}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 6, from point 10
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew6{
+    {.waypoints = {{.xIn = -48, .yIn = -31, .headingDeg = 8},
+                   {.xIn = -36.5, .yIn = -57.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 7, from point 11
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew7{
+    {.waypoints = {{.xIn = -36.5, .yIn = -57.5, .headingDeg = 270},
+                   {.xIn = -49.5, .yIn = -57.5},
+                   {.xIn = -61.5, .yIn = -57.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+    {.waypoints = {{.xIn = -41.5, .yIn = -58}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -47.21, .yIn = -30.29, .headingDeg = 1}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 8, from point 15
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew8{
+    {.waypoints = {{.xIn = -47.21, .yIn = -30.29, .headingDeg = 1},
+                   {.xIn = -36.5, .yIn = -55.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 9, from point 16
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew9{
+    {.waypoints = {{.xIn = -36.5, .yIn = -55.5, .headingDeg = 270},
+                   {.xIn = -51.5, .yIn = -57.5},
+                   {.xIn = -61.5, .yIn = -57.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+    {.waypoints = {{.xIn = -23.5, .yIn = -58.5},
+                   {.xIn = -2.5, .yIn = -61.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -19.2, .yIn = -52.27, .headingDeg = 320}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 10, from point 21
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew10{
+    {.waypoints = {{.xIn = -19.2, .yIn = -52.27, .headingDeg = 320},
+                   {.xIn = -6, .yIn = -58.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -49.5, .yIn = -57.5},
+                   {.xIn = -61, .yIn = -57.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 11, from point 24
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew11{
+    {.waypoints = {{.xIn = -61, .yIn = -57.5, .headingDeg = 270},
+                   {.xIn = -44, .yIn = -57.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 12, from point 25
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew12{
+    {.waypoints = {{.xIn = -44, .yIn = -57.5, .headingDeg = 70},
+                   {.xIn = -29.3, .yIn = -50.62, .headingDeg = 58.5}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 13, from point 26
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew13{
+    {.waypoints = {{.xIn = -29.3, .yIn = -50.62, .headingDeg = 58.5},
+                   {.xIn = -44, .yIn = -55}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 14, from point 27
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew14{
+    {.waypoints = {{.xIn = -44, .yIn = -55, .headingDeg = 270},
+                   {.xIn = -55, .yIn = -57.5},
+                   {.xIn = -61, .yIn = -57.5, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+
+// in registerAutons(): selector.addRoutine("SkillsNew", &skillsNew);
+// Sapphire Paths points: {"legs":["kSkillsNew","kSkillsNew2","kSkillsNew3","kSkillsNew4","kSkillsNew5","kSkillsNew6","kSkillsNew7","kSkillsNew8","kSkillsNew9","kSkillsNew10","kSkillsNew11","kSkillsNew12","kSkillsNew13","kSkillsNew14"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0}},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0}},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftAfterTurn":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true},"11":{"lift":{"goal":"alliance","level":0}},"12":{"autoClaw":"on"},"14":{"lift":{"goal":"alliance","level":4}},"15":{"score":true},"16":{"lift":{"goal":"alliance","level":0},"loop":{"from":11,"count":3}},"17":{"autoClaw":"on"},"20":{"lift":{"goal":"alliance","level":1},"halfTurns":4},"21":{"score":true},"22":{"lift":{"goal":"alliance","level":0}},"23":{"autoClaw":"on"},"25":{"lift":{"goal":"alliance","level":2},"turnToDeg":70,"turnMinVolts":2},"26":{"score":true},"27":{"lift":{"goal":"alliance","level":0},"turnToDeg":270,"turnMinVolts":2},"28":{"autoClaw":"on"},"29":{"loop":{"from":24,"count":2}}}}
+void skillsNew() {
+    setPose(-61.8, 0, 90);
+    macros::setClawClosed(true);
+    macros::setLiftLevel(macros::Goal::alliance, 1);
+    halfturn::turn(2);
+    halfturn::waitForTurn(1500);
+    pros::delay(500);
+    followTrajectory(kSkillsNew);
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew2, {.chain = true}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(true);
+    if (!waitUntilWaypoint(3)) return;
+    macros::setAutoClaw(false);
+    macros::setLiftLevel(macros::Goal::alliance, 2);
+    waitForMotion();
+    turnTo(270, {.chain = true});
+    followTrajectory(kSkillsNew3);
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew4, {.chain = true}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(true);
+    waitForMotion();
+    turnTo(0, {.chain = true, .minVolts = 2});
+    macros::setLiftLevel(macros::Goal::alliance, 3);
+    followTrajectory(kSkillsNew5);
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew6); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    waitForMotion();
+    for (int i = 0; i < 3; i++) {
+        runAsync([] { followTrajectory(kSkillsNew7); });
+        if (!waitUntilWaypoint(1)) return;
+        macros::setAutoClaw(true);
+        if (!waitUntilWaypoint(3)) return;
+        macros::setLiftLevel(macros::Goal::alliance, 4 + i);
+        waitForMotion();
+        scoreOnGoal();
+        runAsync([] { followTrajectory(kSkillsNew8); });
+        if (!waitUntilWaypoint(1)) return;
+        macros::setLiftLevel(macros::Goal::alliance, 0);
+        waitForMotion();
+    }
+    runAsync([] { followTrajectory(kSkillsNew9); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setAutoClaw(true);
+    if (!waitUntilWaypoint(4)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 1);
+    halfturn::turn(4);
+    waitForMotion();
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew10); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(true);
+    waitForMotion();
+    for (int i = 0; i < 2; i++) {
+        runAsync([] { followTrajectory(kSkillsNew11, {.chain = true}); });
+        if (!waitUntilWaypoint(1)) return;
+        macros::setLiftLevel(macros::Goal::alliance, 2 + i);
+        waitForMotion();
+        turnTo(70, {.chain = true, .minVolts = 2});
+        followTrajectory(kSkillsNew12);
+        scoreOnGoal();
+        runAsync([] { followTrajectory(kSkillsNew13, {.chain = true}); });
+        if (!waitUntilWaypoint(1)) return;
+        macros::setLiftLevel(macros::Goal::alliance, 0);
+        waitForMotion();
+        turnTo(270, {.chain = true, .minVolts = 2});
+        runAsync([] { followTrajectory(kSkillsNew14); });
+        if (!waitUntilWaypoint(1)) return;
+        macros::setAutoClaw(true);
+        waitForMotion();
+    }
+}
 
 } // namespace
 
 void robot::registerAutons(sapphirelib::gui::AutonSelectorPage& selector) {
     selector.addRoutine("Do Nothing", &doNothing);
-    selector.addRoutine("Triple Pin", &triplePin);
-    selector.addRoutine("Skills", &skills);
+    selector.addRoutine("Triple Pin", &triplePin2);
+    selector.addRoutine("Skills", &skillsNew);
     selector.addRoutine("Skills 2", &skills2);
     selector.addRoutine("Tuning Test", &tuningTest);
     selector.addRoutine("Odom Test", &odomTest);
