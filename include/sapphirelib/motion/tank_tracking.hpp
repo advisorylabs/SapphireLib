@@ -232,8 +232,11 @@ private:
     std::size_t pieceFirstSection_ = 0;
     double pieceStartIn_ = 0.0;
     bool chainEnded_ = false;
-    // when the hold last saw the robot moving (TrajectoryFollowConfig::stallMs)
+    // when the hold last saw the robot closing in, and its errors then
+    // (TrajectoryFollowConfig::stallMs)
     std::uint32_t holdMovingMs_ = 0;
+    double holdBestForwardIn_ = 0.0;
+    double holdBestHeadingDeg_ = 0.0;
     bool chainedOut_ = false;
 };
 

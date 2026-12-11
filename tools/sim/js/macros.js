@@ -81,7 +81,7 @@
   const kLiftOutputLimit = 12.7;
   const kLiftMaxVolts = 12.0;
   const kLiftMaxDownVolts = 9.0;
-  const kLiftGravityVolts = 2.0; // macros.cpp's (Auto-Tune's kG 1.08 raised for a stack's weight)
+  const kLiftGravityVolts = 3.0; // macros.cpp's (Auto-Tune's kG 1.08 raised for a stack's weight)
   const kLiftRestDeg = 2.0;
   const kLiftToleranceDeg = 15.0;
   // waitForLift() also ends once the lift stands still near its target (macros.cpp's kLiftStill*)
@@ -126,8 +126,10 @@
   const kLiftUpDeg = 30.0;
   // macros.cpp's Bottom lift: at the bottom level the lift holds the pin off the floor here with the
   // claw shut, kGrabLiftDelayMs after a grab
-  const kBottomClosedLiftDeg = 75.0;
+  const kBottomClosedLiftDeg = 85.0;
   const kGrabLiftDelayMs = 45;
+  // macros.cpp's: lowerAfterBackOff() waits for the robot to back this far off the goal
+  const kScoreBackOffIn = 3.0;
 
   /** sapphirelib::TimedFlag: a value, and since when it's been that. */
   class TimedFlag {
@@ -204,6 +206,8 @@
       clawOpenedMs: 0,
       // fixedMm: setAutoClaw()'s distance, or null for the lead
       autoClaw: { on: false, grabMs: null, fixedMm: null },
+      // liftOnGrab(): { goal, level, clearIn, grabMs, grabAt } or null (macros.cpp's GrabLift)
+      grabLift: null,
       lastClawPollMs: -kAutonClawPollMs,
       // the claw sensor's latest sample (when it measured, what it read), and readClawSensor()'s
       // last reading and when it changed
@@ -417,6 +421,7 @@
         setPiston(true, nowMs);
         state.autoClaw.grabMs = nowMs;
         state.autoClaw.liftPending = true;
+        if (state.grabLift) state.grabLift.grabMs = nowMs;
         state.lastGrab = aim;
         log(`autoClaw grabbed (sensor ${mm} mm, ${(aim.approachMmPerMs * 1000 / 25.4).toFixed(1)} in/s, ` +
           `aimed at ${Math.round(aim.aimMm)} mm)`);
@@ -432,6 +437,52 @@
       if (state.autoClaw.grabMs !== null && nowMs - state.autoClaw.grabMs >= kClawSpeedOffDelayMs) endAutoClaw('grabbed');
     }
 
+    function cancelGrabLift(why) {
+      if (!state.grabLift) return;
+      state.grabLift = null;
+      log(`liftOnGrab cancelled (${why})`);
+    }
+
+    // macros.cpp's grabLiftStep(): once the jaws are shut, up to its level as soon as the robot has
+    // driven clearIn from the grab (straight-line here, the vertical tracking wheel there)
+    function grabLiftStep(nowMs) {
+      const g = state.grabLift;
+      if (!g) return;
+      if (g.lowering && g.grabMs === null) g.grabMs = nowMs;
+      if (g.grabMs === null) return;
+      if (!state.clawClosed && !g.lowering) {
+        cancelGrabLift('open');
+        return;
+      }
+      if (nowMs - g.grabMs < kGrabLiftDelayMs) return;
+      // driven clearIn back from the furthest it got either way, along the grab's heading (the C++
+      // reads the vertical tracking wheel)
+      if (!g.grabAt) {
+        const a = world.truth.headingDeg * L.kDegToRad;
+        g.grabAt = { xIn: world.truth.xIn, yIn: world.truth.yIn, fx: Math.sin(a), fy: Math.cos(a), min: 0, max: 0 };
+      }
+      const along = (world.truth.xIn - g.grabAt.xIn) * g.grabAt.fx + (world.truth.yIn - g.grabAt.yIn) * g.grabAt.fy;
+      g.grabAt.min = Math.min(g.grabAt.min, along);
+      g.grabAt.max = Math.max(g.grabAt.max, along);
+      if (g.clearIn > 0 && !(g.grabAt.max - along >= g.clearIn || along - g.grabAt.min >= g.clearIn)) return;
+      state.grabLift = null;
+      log(`liftOnGrab: lift ${nowMs - g.grabMs} ms after the grab`);
+      applyLiftLevel(g.goal, g.level);
+    }
+
+    function applyLiftLevel(goal, level) {
+      if (!LADDER[goal]) throw new Error(`setLiftLevel(): no goal "${goal}"`);
+      state.table = goal;
+      const t = ladder();
+      const top = t.deg.length - 1;
+      let entry = level <= 0 ? 0 : level - t.firstLevel + 1;
+      entry = Math.min(Math.max(entry, level > 0 ? 1 : 0), top);
+      if (levelNumber(entry) !== level) log(`setLiftLevel(): ${t.name} has no L${level}, so L${levelNumber(entry)}`);
+      state.level = entry;
+      // macros.cpp: at the bottom with the claw shut, it stops off the floor
+      sendLift(entry === 0 && state.clawClosed ? kBottomClosedLiftDeg : levelDeg());
+    }
+
     function setPiston(closed, nowMs) {
       if (closed !== state.clawClosed) state.clawMovedAtMs = nowMs;
       state.clawClosed = closed;
@@ -444,6 +495,7 @@
       if (nowMs - state.lastClawPollMs >= kAutonClawPollMs) {
         state.lastClawPollMs = nowMs;
         autoClawStep(nowMs);
+        grabLiftStep(nowMs);
       }
       if (state.clawClosed !== state.jawsClosed && nowMs - state.clawMovedAtMs >= kPistonMs) {
         if (state.clawClosed) jawsClose();
@@ -463,6 +515,7 @@
       Goal,
 
       setClawClosed(closed) {
+        cancelGrabLift('claw');
         if (state.clawClosed && !closed) {
           state.autoClawArmed = false;
           state.clawOpenedMs = now();
@@ -500,17 +553,22 @@
 
       autoClaw: () => state.autoClaw.on,
 
+      /** lowerAfterBackOff(): down to the bottom once backed kScoreBackOffIn off the goal (macros.cpp's). */
+      lowerAfterBackOff() {
+        state.grabLift = { goal: 'alliance', level: 0, clearIn: kScoreBackOffIn, grabMs: null, grabAt: null, lowering: true };
+        log('lowerAfterBackOff()');
+      },
+
+      /** liftOnGrab(goal, level, clearIn): the next grab's Pin up to the level, once clearIn from it. */
+      liftOnGrab(goal, level, clearIn = 0) {
+        if (!LADDER[goal]) throw new Error(`liftOnGrab(): no goal "${goal}"`);
+        state.grabLift = { goal, level, clearIn: Math.max(0, clearIn), grabMs: null, grabAt: null };
+        log(`liftOnGrab(${goal}, ${level}, ${clearIn})`);
+      },
+
       setLiftLevel(goal, level) {
-        if (!LADDER[goal]) throw new Error(`setLiftLevel(): no goal "${goal}"`);
-        state.table = goal;
-        const t = ladder();
-        const top = t.deg.length - 1;
-        let entry = level <= 0 ? 0 : level - t.firstLevel + 1;
-        entry = Math.min(Math.max(entry, level > 0 ? 1 : 0), top);
-        if (levelNumber(entry) !== level) log(`setLiftLevel(): ${t.name} has no L${level}, so L${levelNumber(entry)}`);
-        state.level = entry;
-        // macros.cpp: at the bottom with the claw shut, it stops off the floor
-        sendLift(entry === 0 && state.clawClosed ? kBottomClosedLiftDeg : levelDeg());
+        cancelGrabLift('lift');
+        applyLiftLevel(goal, level);
       },
 
       /**
@@ -525,6 +583,7 @@
       },
 
       setLiftDeg(deg) {
+        cancelGrabLift('lift');
         sendLift(deg);
       },
 

@@ -250,10 +250,17 @@
         case 'claw': m.setClawClosed(step.closed); break;
         case 'autoClaw': m.setAutoClaw(step.on); break;
         case 'lift': m.setLiftLevel(m.Goal[step.goal], step.level + (loop && step.perLoop ? loop.i * step.perLoop : 0)); break;
+        case 'liftOnGrab': {
+          // one for the next time round: none after the last
+          const round = loop ? loop.i + (step.nextLoop ? 1 : 0) : 0;
+          if (step.nextLoop && !(loop && round < loop.count)) break;
+          m.liftOnGrab(m.Goal[step.goal], step.level + (step.perLoop ? round * step.perLoop : 0), step.clearIn);
+          break;
+        }
         case 'halfTurn': preview.halfTurns += step.count; break;
         case 'follow': {
           const sections = routine.legs[step.leg];
-          const config = step.chain ? { chain: true } : {};
+          const config = Object.assign(step.chain ? { chain: true } : {}, step.stallMs ? { stallMs: step.stallMs } : {});
           if (step.async) a.runAsync(function* () { yield* a.followTrajectory(sections, config); });
           else yield* a.followTrajectory(sections, config);
           break;

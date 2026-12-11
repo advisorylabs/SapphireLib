@@ -314,6 +314,8 @@ function feedFollower(trajectory, { onPlan, stuck, untilMs = 8000, config = {} }
       pose = { xIn: r.xIn, yIn: r.yIn, headingDeg: r.headingDeg };
       const h = r.headingDeg * Math.PI / 180;
       velocity = { xInPerS: r.forwardInPerS * Math.sin(h), yInPerS: r.forwardInPerS * Math.cos(h), headingDegPerS: r.omegaDegPerS };
+    } else if (typeof stuck === 'function') {
+      ({ pose, velocity } = stuck(ms));
     } else {
       pose = stuck;
     }
@@ -339,6 +341,25 @@ test('a tank\'s hold on its last point gives up once the robot stands still shor
   // and on the point it settles as usual
   const settled = feedFollower(straight, { onPlan: (tS) => tS < straight.durationS(), stuck: { xIn: 0, yIn: 24, headingDeg: 0 } });
   assert.equal(settled.result.reason, 'settled');
+});
+
+test('a tank\'s hold gives up on a robot rocking on a goal it gets no closer to', () => {
+  // pressed on a goal, odometry rocks it +-0.1in at 5 in/s and +-0.5 deg at 10 deg/s (SL000224):
+  // fast enough that a speed test never saw it still, and the holds ran 0.45-0.65s
+  const straight = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 24 }] }]).trajectory;
+  const durationMs = straight.durationS() * 1000;
+  const rock = (ms) => {
+    const s = Math.floor(ms / 40) % 2 ? 1 : -1;
+    return { pose: { xIn: 0, yIn: 22 + 0.1 * s, headingDeg: 0.5 * s }, velocity: { xInPerS: 0, yInPerS: 5 * s, headingDegPerS: 10 * s } };
+  };
+  const rocked = feedFollower(straight, { onPlan: (tS) => straight.sample(tS).yIn < 22, stuck: rock });
+  assert.equal(rocked.result.reason, 'timeout');
+  close(rocked.result.elapsedMs, durationMs + 300, 60, 'gives up 300ms after it stops closing in');
+  // still closing in at 2 in/s, it holds on
+  const creep = (ms) => ({ pose: { xIn: 0, yIn: Math.min(23.9, 22 + 0.002 * Math.max(0, ms - durationMs)), headingDeg: 0 },
+    velocity: { xInPerS: 0, yInPerS: 2, headingDegPerS: 0 } });
+  const crept = feedFollower(straight, { onPlan: (tS) => straight.sample(tS).yIn < 22, stuck: creep });
+  assert.ok(crept.result.elapsedMs > durationMs + 600, `held while closing in: ${crept.result.elapsedMs - durationMs} ms`);
 });
 
 test('a tank\'s plan doesn\'t wait for the robot at a stop, where RAMSETE asks for nothing', () => {

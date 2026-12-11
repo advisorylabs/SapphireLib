@@ -576,7 +576,7 @@ test('a loop drives a stretch again: a for loop in the C++, its scores climbing,
   assert.ok(Math.abs(P.loopDrivingS(doc, plan) - 2 * plan.legs[1].trajectory.durationS()) < 1e-9);
   const text = P.toCpp(doc, '', plan);
   assert.ok(text.includes('    scoreOnGoal();\n    for (int i = 0; i < 3; i++) {\n' +
-    '        runAsync([] { followTrajectory(kLoaderLoop2); });\n        if (!waitUntilWaypoint(1)) return;\n' +
+    '        runAsync([] { followTrajectory(kLoaderLoop2, {.stallMs = 100}); });\n        if (!waitUntilWaypoint(1)) return;\n' +
     '        macros::setLiftLevel(macros::Goal::alliance, 0);\n        if (!waitUntilWaypoint(2)) return;\n' +
     '        macros::setLiftLevel(macros::Goal::alliance, 4 + i);\n        waitForMotion();\n' +
     '        scoreOnGoal();\n    }\n    followTrajectory(kLoaderLoop3);\n'), text);
@@ -610,4 +610,43 @@ test('a loop drives a stretch again: a for loop in the C++, its scores climbing,
 
   // a new path, no points yet, still writes its C++
   assert.ok(P.toCpp(P.emptyDoc('fresh')).includes('void fresh() {'));
+});
+
+test('a lift on grab goes out with the autoClaw before it, and round a loop for the next time round', () => {
+  const doc = P.fromSections([{ waypoints: [
+    { xIn: 0, yIn: 0, headingDeg: 90 }, { xIn: 12, yIn: 0 }, { xIn: 24, yIn: 0 }, { xIn: 36, yIn: 0 },
+    { xIn: 48, yIn: 0 }, { xIn: 60, yIn: 0, headingDeg: 90 },
+  ] }], 'grab lift');
+  P.setAction(doc, 1, 'autoClaw', 'on');
+  P.setAction(doc, 2, 'lift', { goal: 'alliance', level: 3 });
+  P.setAction(doc, 2, 'liftOnGrab', true);
+  P.setAction(doc, 2, 'grabClearIn', 6);
+  // a loop over 2..5 whose grab (point 4) lifts point 3's on the next time round
+  P.setAction(doc, 3, 'lift', { goal: 'alliance', level: 2 });
+  P.setAction(doc, 3, 'liftOnGrab', true);
+  P.setAction(doc, 4, 'autoClaw', 'on');
+  P.setAction(doc, 5, 'loop', { from: 2, count: 3 });
+  const grabs = P.grabLiftsOf(doc);
+  assert.deepEqual([...grabs.byClaw], [[1, { at: 2, nextLoop: false }], [4, { at: 3, nextLoop: true }]]);
+  const text = P.toCpp(doc);
+  assert.match(text, /macros::setAutoClaw\(true\);\n\s*macros::liftOnGrab\(macros::Goal::alliance, 3, 6\);/);
+  assert.match(text, /if \(i \+ 1 < 3\) macros::liftOnGrab\(macros::Goal::alliance, 2 \+ \(i \+ 1\)\);/);
+  assert.doesNotMatch(text, /setLiftLevel\(macros::Goal::alliance, [23]/);
+  // clearing the lift clears both
+  P.setAction(doc, 2, 'lift', null);
+  assert.equal(doc.waypoints[2].liftOnGrab, undefined);
+  assert.equal(doc.waypoints[2].grabClearIn, undefined);
+});
+
+test('a leg onto a goal it scores on gives up its hold after a short stall; others keep the default', () => {
+  const doc = P.fromSections([{ waypoints: [
+    { xIn: 0, yIn: 0, headingDeg: 90 }, { xIn: 12, yIn: 0 }, { xIn: 24, yIn: 0, headingDeg: 90 },
+    { xIn: 12, yIn: 0 }, { xIn: 0, yIn: 0, headingDeg: 90 },
+  ] }], 'goal stall');
+  P.setAction(doc, 1, 'autoClaw', 'on'); // a point action: the leg runs in the background
+  P.setAction(doc, 2, 'score', true);
+  P.setAction(doc, 4, 'turnToDeg', 0);
+  const text = P.toCpp(doc);
+  assert.match(text, /runAsync\(\[\] \{ followTrajectory\(kGoalStall, \{\.stallMs = 100\}\); \}\);[\s\S]*waitForMotion\(\);\n\s*scoreOnGoal\(\);/);
+  assert.match(text, /followTrajectory\(kGoalStall2, \{\.chain = true\}\);/);
 });

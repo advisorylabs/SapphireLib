@@ -26,9 +26,12 @@ double ratio(double a, double b) { return b > 0.0 ? a / b : 0.0; }
 // on, the reference leaves the stop and the feedback comes back
 constexpr double kMinPauseSpeedInPerS = 6.0;
 
-// slower than both, the hold's robot is standing still (TrajectoryFollowConfig::stallMs)
-constexpr double kStillInPerS = 1.0;
-constexpr double kStillDegPerS = 3.0;
+// the hold's robot is closing in while its error along the heading, or its heading error, gets at
+// least this much smaller than its best so far: 1 in/s and 3 deg/s on average over stallMs's 300.
+// Not by speed: pressed on a goal, odometry rocks it at 4-6 in/s while it gets no closer, which
+// kept a speed test from ever seeing it still (0.45-0.65s holds on every goal, SL000224)
+constexpr double kStallProgressIn = 0.3;
+constexpr double kStallProgressDeg = 1.0;
 
 } // namespace
 
@@ -200,11 +203,15 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
         chainedOut_ = true;
     }
 
-    // a hold whose robot stands still short of settling gives up (stallMs)
+    // a hold whose robot stops closing in short of settling gives up (stallMs)
     if (holding) {
-        const bool moving = std::fabs(tick.errors.forwardRateInPerS) >= kStillInPerS ||
-                            std::fabs(tick.errors.headingRateDegPerS) >= kStillDegPerS;
-        if (!holdStarted || moving) holdMovingMs_ = nowMs;
+        const double forwardErrorIn = std::fabs(tick.errors.forwardIn);
+        if (!holdStarted || forwardErrorIn <= holdBestForwardIn_ - kStallProgressIn ||
+            headingErrorDeg <= holdBestHeadingDeg_ - kStallProgressDeg) {
+            holdMovingMs_ = nowMs;
+            holdBestForwardIn_ = forwardErrorIn;
+            holdBestHeadingDeg_ = headingErrorDeg;
+        }
         if (reason_ == ExitReason::running && !within && config_.stallMs > 0 &&
             sapphirelib::elapsedMs(holdMovingMs_, nowMs) >= config_.stallMs) {
             reason_ = ExitReason::timedOut;

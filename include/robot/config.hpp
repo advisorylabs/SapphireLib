@@ -122,10 +122,9 @@ constexpr std::uint32_t kHalfTurnHoldDelayMs = 0;
 // turn of something geared off the motor, multiply by the gear ratio: 360 for
 // a 2:1 reduction.
 constexpr double kHalfTurnStepDeg = 90;
-// How close to the end of a half turn the motor has to be, in degrees, before
-// Y takes another press; presses until then are ignored. Too tight, and a
-// loaded motor that settles short of its end never takes another one; too
-// loose, and a press near the end starts the next half turn early.
+// How close to the end of its half turns the motor has to be, in degrees, for
+// halfturn::waitForTurn() (autonomous) to count them finished. Y's presses
+// don't wait for it: each one adds a half turn.
 constexpr double kHalfTurnDoneDeg = 10.0;
 // The motor's cartridge, by its free speed in rpm: 100 red, 200 green, 600
 // blue. The motor counts its degrees by it, so the wrong one turns it the

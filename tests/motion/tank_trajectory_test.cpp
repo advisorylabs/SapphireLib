@@ -436,6 +436,39 @@ void testHoldGivesUpStandingStill() {
     assert(settled.result.reason == ExitReason::settled);
 }
 
+void testHoldGivesUpRockingOnAGoal() {
+    // pressed on a goal, odometry rocks it +-0.1in at 5 in/s and +-0.5 deg at 10 deg/s (SL000224):
+    // a speed test never saw it still. tank_trajectory.test.js has the same case
+    const Trajectory straight =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 24}}}})
+            .trajectory;
+    const double durationMs = straight.durationS() * 1000.0;
+    PID forwardHold(PID::Config{.gains = {.kP = 1.2, .kI = 0.0, .kD = 0.001}, .outputLimit = 12});
+    PID turnHold(PID::Config{.gains = {.kP = 0.35, .kI = 0.0, .kD = 0.0002}, .outputLimit = 12});
+    TankTrajectoryFollower follower(forwardHold, turnHold);
+    follower.begin(straight, kModels, {}, {}, 0);
+    double referenceS = 0.0;
+    for (std::uint32_t ms = 0; ms <= 8000; ms += 10) {
+        TrajectorySample at = straight.sample(referenceS);
+        double vy = at.forwardInPerS;
+        double w = 0.0;
+        if (at.yIn >= 22.0) {
+            const double s = (ms / 40) % 2 ? 1.0 : -1.0;
+            at = {.xIn = 0, .yIn = 22.0 + 0.1 * s, .headingDeg = 0.5 * s};
+            vy = 5.0 * s;
+            w = 10.0 * s;
+        }
+        referenceS = follower
+                         .update({.xIn = at.xIn, .yIn = at.yIn, .headingDeg = at.headingDeg},
+                                 {.xInPerS = 0.0, .yInPerS = vy, .headingDegPerS = w}, ms)
+                         .referenceTimeS;
+        if (follower.reason() != ExitReason::running) break;
+    }
+    assert(follower.reason() == ExitReason::timedOut);
+    expectNear(follower.result().elapsedMs, durationMs + 300, 60,
+               "gives up 300ms after it stops closing in");
+}
+
 void testChainedFollowEndsAtThePlansEnd() {
     // 2in short and 20 degrees off at the end: chained, it ends into the next motion at once;
     // further out than chainErrorIn it holds until it gets there
@@ -484,6 +517,7 @@ int main() {
     testChangesEndsOnlyAtStops();
     testFollowerOnAUnicycle();
     testHoldGivesUpStandingStill();
+    testHoldGivesUpRockingOnAGoal();
     testPlanRunsOnAtAStop();
     testChainedFollowEndsAtThePlansEnd();
     std::printf("tank_trajectory_test: all passed\n");

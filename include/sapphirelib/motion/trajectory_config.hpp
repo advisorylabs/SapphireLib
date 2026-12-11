@@ -180,8 +180,9 @@ struct TrajectoryFollowConfig {
     double maxLagIn = 4.0;
 
     /**
-     * a tank's hold on the last point gives up (timed out) once the robot has stood still (under
-     * 1 in/s and 3 deg/s) for this long short of settling, in milliseconds, instead of pushing on
+     * a tank's hold on the last point gives up (timed out) once the robot has stopped closing in
+     * (neither error 0.3in or 1 deg smaller than its best) for this long short of settling, in
+     * milliseconds, instead of pushing on
      * to the overtime: a robot pressed against a goal, or creeping under the motors' static
      * friction, isn't getting there. The Triple Pin's holds pushed a goal at 6-9V for the whole
      * 1.5s overtime, three times a run, and crept 0.1 in/s at 1.2V on another (SL000173-179). 0

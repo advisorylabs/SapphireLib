@@ -143,7 +143,8 @@ constexpr std::uint32_t kScoreReleaseMs = 200;
 // (autoClaw, R1, or autonomous's on the preload, see grabPreload())
 // lifts it here, opening the claw sends it back down, and coming down to the
 // bottom with the claw closed stops here. Other levels ignore the claw.
-constexpr double kBottomClosedLiftDeg = 75.0;
+// 85 since 2026-12-10 (user): at 75 a loader Pin stalled at 55-65 (SL221-222).
+constexpr double kBottomClosedLiftDeg = 85.0;
 // A grab waits this long after the claw closes before lifting, so the jaws
 // are shut on the pin before it leaves the floor. Only the claw closing
 // starts the wait: a lift coming down with the claw long since closed stops
@@ -186,8 +187,11 @@ constexpr double kLiftMaxDownVolts = 9.0;
 // raise this until it doesn't.
 // 2.0 since 2026-12-09 (Auto-Tune's kG 1.08): carrying a stack the lift
 // stalled ~15.5 deg short of each level at 2.5V (SL000194-196). Empty, kS 0.71
-// holds it within ~2 deg above at 2.0; 3V would overshoot every level.
-constexpr double kLiftGravityVolts = 2.0;
+// holds it within ~2 deg above at 2.0.
+// 3.0 since 2026-12-10, by the user's rule (3 if it needs over 2.5V to hold):
+// a grab's Pin held 10-20 deg under 75 at 3.0-3.3V (SL221-222), and each
+// level's stack 11 deg under at 3.1V. Empty it may now sit a little above.
+constexpr double kLiftGravityVolts = 3.0;
 // The bottom sits on the lift's hard stop, where the loop alone settles a few
 // degrees short (the gravity volts push up, and what little kP gives that
 // close can't beat friction). So heading for the bottom, the loop drives down
@@ -515,6 +519,34 @@ struct AutonClaw {
 
 AutonClaw autonClaw;
 
+// liftOnGrab()'s lift: where the next autonomous grab's Pin goes, and how far
+// the robot has to have driven from where it grabbed before it goes (0: as
+// soon as the jaws are shut, kGrabLiftDelayMs). Until then the grab holds it
+// at kBottomClosedLiftDeg as usual. Its own, not AutonClaw's: the lift can
+// still be waiting on the robot backing out after the mode has turned off.
+// Cancelled by the routine moving the claw or the lift itself, by the mode
+// changing, and by driver control. With autonClawMutex() held.
+struct GrabLift {
+    std::optional<Goal> goal; // none: nothing waiting
+    int level = 0;
+    double clearIn = 0.0;
+    std::uint8_t startStatus = 0;
+    std::optional<std::uint32_t> grabMs;
+    // the vertical tracking wheel's furthest readings either way since the grab
+    std::optional<double> minWheelIn;
+    std::optional<double> maxWheelIn;
+    // lowerAfterBackOff(): down to the bottom with the claw open, no grab to wait for
+    bool lowering = false;
+};
+
+GrabLift grabLift;
+
+void cancelGrabLift(const char* why) {
+    if (!grabLift.goal) return;
+    grabLift = {};
+    sapphirelib::telemetry::event("macro", "lift_on_grab,cancel,%s", why);
+}
+
 // Built on first use, at runtime, like every PROS object here that needs the
 // kernel running.
 pros::Mutex& autonClawMutex() {
@@ -767,6 +799,7 @@ void autonClawStep(std::uint32_t now) {
         claw.set(true, now);
         autonClaw.grabMs = now;
         autonClaw.liftPending = true;
+        if (grabLift.goal) grabLift.grabMs = now;
         noteGrab(aim, autonClaw.grabMm);
     }
     // the jaws shut on the pin before it leaves the floor, then up off it
@@ -778,6 +811,42 @@ void autonClawStep(std::uint32_t now) {
     if (autonClaw.grabMs && sapphirelib::elapsedMs(*autonClaw.grabMs, now) >= kClawSpeedOffDelayMs) {
         endAutonClaw("grabbed");
     }
+}
+
+void applyLiftLevel(Goal goal, int level);
+
+/// liftOnGrab()'s lift, from setAutoClaw()'s task every 10ms, after
+/// autonClawStep(), with autonClawMutex() held: once the jaws are shut, up to
+/// its level, as soon as the robot has driven clearIn from the grab.
+void grabLiftStep(std::uint32_t now) {
+    if (!grabLift.goal) return;
+    if (sapphirelib::motion::competitionModeChanged(grabLift.startStatus,
+                                                    pros::competition::get_status())) {
+        cancelGrabLift("mode");
+        return;
+    }
+    if (!grabLift.grabMs) return;
+    if (!state.clawClosed && !grabLift.lowering) {
+        cancelGrabLift("open");
+        return;
+    }
+    if (sapphirelib::elapsedMs(*grabLift.grabMs, now) < kGrabLiftDelayMs) return;
+    // Driven clearIn back from the furthest it got either way since the grab: the robot rolls on
+    // into the loader after the claw shuts (1.5in, SL000224) before it backs out.
+    const double wheelIn = verticalWheel().getDistanceIn();
+    grabLift.minWheelIn = std::min(grabLift.minWheelIn.value_or(wheelIn), wheelIn);
+    grabLift.maxWheelIn = std::max(grabLift.maxWheelIn.value_or(wheelIn), wheelIn);
+    if (grabLift.clearIn > 0.0 && !(*grabLift.maxWheelIn - wheelIn >= grabLift.clearIn ||
+                                    wheelIn - *grabLift.minWheelIn >= grabLift.clearIn)) {
+        return;
+    }
+    const Goal goal = *grabLift.goal;
+    const int level = grabLift.level;
+    sapphirelib::telemetry::event(
+        "macro", "lift_on_grab,lift,ms=%u",
+        static_cast<unsigned>(sapphirelib::elapsedMs(*grabLift.grabMs, now)));
+    grabLift = {};
+    applyLiftLevel(goal, level);
 }
 
 /// R2's score remembers the level above the one it scores at, for L1's next
@@ -970,6 +1039,7 @@ void update(Controller& controller) {
     {
         std::lock_guard<pros::Mutex> lock(autonClawMutex());
         endAutonClaw("driver");
+        cancelGrabLift("driver");
     }
     // After autonomous, a disable, or a blocking routine run from opcontrol:
     // drop a half-finished score (its timing is stale) and start the lift
@@ -1258,6 +1328,7 @@ void setClawClosed(bool closed) {
             sendLift(ladder.levelPosition(kBottomLevel));
         }
     }
+    cancelGrabLift("claw");
     state.clawClosed = closed;
     claw.set(closed, now);
     sapphirelib::telemetry::event("macro", "claw,closed=%d", closed ? 1 : 0);
@@ -1282,6 +1353,30 @@ void grabPreload() {
     sapphirelib::telemetry::event("macro", "preload_grab,auton");
 }
 
+namespace {
+
+// setAutoClaw()'s task, started by the first setAutoClaw(true) or
+// liftOnGrab(). With autonClawMutex() held.
+void startAutonClawTask() {
+    if (autonClawTask != nullptr) return;
+    autonClawTask = std::make_unique<pros::Task>(
+        [] {
+            std::uint32_t wake = pros::millis();
+            while (true) {
+                {
+                    std::lock_guard<pros::Mutex> stepLock(autonClawMutex());
+                    const std::uint32_t now = sapphirelib::millis();
+                    autonClawStep(now);
+                    grabLiftStep(now);
+                }
+                pros::Task::delay_until(&wake, kAutonClawPollMs);
+            }
+        },
+        "autoClaw");
+}
+
+} // namespace
+
 void setAutoClaw(bool on, std::optional<std::int32_t> grabMm) {
     std::lock_guard<pros::Mutex> lock(autonClawMutex());
     if (!on) {
@@ -1292,20 +1387,7 @@ void setAutoClaw(bool on, std::optional<std::int32_t> grabMm) {
     // it grabs, and one without a distance puts it back on the lead.
     autonClaw.grabMm.reset();
     if (grabMm) autonClaw.grabMm = std::min(*grabMm, kMaxGrabMm);
-    if (autonClawTask == nullptr) {
-        autonClawTask = std::make_unique<pros::Task>(
-            [] {
-                std::uint32_t wake = pros::millis();
-                while (true) {
-                    {
-                        std::lock_guard<pros::Mutex> stepLock(autonClawMutex());
-                        autonClawStep(sapphirelib::millis());
-                    }
-                    pros::Task::delay_until(&wake, kAutonClawPollMs);
-                }
-            },
-            "autoClaw");
-    }
+    startAutonClawTask();
     // Under this routine's mode, if it was already on under another's.
     autonClaw.startStatus = pros::competition::get_status();
     // Ahead of the return, so a mode left on through disabled()'s Idle shows
@@ -1340,7 +1422,40 @@ bool autoClaw() {
     return autonClaw.on;
 }
 
+void lowerAfterBackOff() {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    grabLift = {};
+    grabLift.goal = Goal::alliance;
+    grabLift.level = 0;
+    grabLift.clearIn = kScoreBackOffIn;
+    grabLift.startStatus = pros::competition::get_status();
+    grabLift.grabMs = sapphirelib::millis();
+    grabLift.lowering = true;
+    startAutonClawTask();
+    sapphirelib::telemetry::event("macro", "lower_after_back_off,in=%.1f", kScoreBackOffIn);
+}
+
+void liftOnGrab(Goal goal, int level, double clearIn) {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    grabLift = {};
+    grabLift.goal = goal;
+    grabLift.level = level;
+    grabLift.clearIn = std::max(0.0, clearIn);
+    grabLift.startStatus = pros::competition::get_status();
+    startAutonClawTask();
+    sapphirelib::telemetry::event("macro", "lift_on_grab,mode=%d,level=%d,clear_in=%.1f",
+                                  static_cast<int>(goal), level, grabLift.clearIn);
+}
+
 void setLiftLevel(Goal goal, int level) {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    cancelGrabLift("lift");
+    applyLiftLevel(goal, level);
+}
+
+namespace {
+
+void applyLiftLevel(Goal goal, int level) {
     const double levelDegBefore = ladder.levelPosition();
     const auto table = static_cast<std::size_t>(goal);
     if (table != ladder.tableIndex()) {
@@ -1363,7 +1478,11 @@ void setLiftLevel(Goal goal, int level) {
                                   ladder.level());
 }
 
+} // namespace
+
 void setLiftDeg(double deg) {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    cancelGrabLift("lift");
     sendLift(deg);
     sapphirelib::telemetry::event("macro", "lift_deg,deg=%.0f", deg);
 }

@@ -3,12 +3,10 @@
  *
  * Y's half turn, for the motor on config.hpp's kHalfTurnMotor (port 4).
  *
- *   Y tap    Turns the motor half a turn (kHalfTurnStepDeg, 180 degrees).
- *            A press while it's still turning is ignored: Y only takes the
- *            next press once the half turn before it has finished (within
- *            kHalfTurnDoneDeg of its end), so pressing Y on a jammed
- *            mechanism doesn't line up half turns for it to spin through
- *            once it's free.
+ *   Y tap    Turns the motor half a turn (kHalfTurnStepDeg). Presses add
+ *            up: one while it's still turning adds another half turn, so
+ *            two quick taps turn it two half turns (and taps on a jammed
+ *            mechanism line up for it to turn once it's free).
  *   Y hold   Held kHalfTurnHoldDelayMs (config.hpp) or longer, it turns
  *            nonstop at kHalfTurnSpinRpm for as long as Y stays down. Let go
  *            and it finishes the half turn it's in: it stops at the next

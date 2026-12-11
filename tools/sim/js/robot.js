@@ -845,10 +845,10 @@
   // --- motion::TankTrajectoryFollower (tank_tracking.cpp) -----------------------------
 
   // tank_tracking.cpp's: the plan only waits while its reference moves this fast (in/s), and a hold
-  // slower than both stands still (TrajectoryFollowConfig::stallMs)
+  // closing in: an error that much smaller than its best so far (tank_tracking.cpp's kStallProgress*)
   const kMinPauseSpeedInPerS = 6.0;
-  const kStillInPerS = 1.0;
-  const kStillDegPerS = 3.0;
+  const kStallProgressIn = 0.3;
+  const kStallProgressDeg = 1.0;
 
   class TankTrajectoryFollower {
     /** forwardHold, turnHold: the PIDs that hold the last point (the drive and turn PIDs). */
@@ -879,6 +879,8 @@
       this.chainEnded = false;
       this.chainedOut = false;
       this.holdMovingMs = nowMs;
+      this.holdBestForwardIn = 0.0;
+      this.holdBestHeadingDeg = 0.0;
       this.holds.forward.reset();
       this.holds.turn.reset();
     }
@@ -964,10 +966,15 @@
         this.reason = 'settled';
         this.chainedOut = true;
       }
-      // a hold whose robot stands still short of settling gives up (TrajectoryFollowConfig::stallMs)
+      // a hold whose robot stops closing in short of settling gives up (TrajectoryFollowConfig::stallMs)
       if (holding) {
-        const moving = Math.abs(errors.forwardRateInPerS) >= kStillInPerS || Math.abs(errors.headingRateDegPerS) >= kStillDegPerS;
-        if (!holdStarted || moving) this.holdMovingMs = nowMs;
+        const forwardErrorIn = Math.abs(errors.forwardIn);
+        if (!holdStarted || forwardErrorIn <= this.holdBestForwardIn - kStallProgressIn ||
+          headingErrorDeg <= this.holdBestHeadingDeg - kStallProgressDeg) {
+          this.holdMovingMs = nowMs;
+          this.holdBestForwardIn = forwardErrorIn;
+          this.holdBestHeadingDeg = headingErrorDeg;
+        }
         if (this.reason === 'running' && !within && this.config.stallMs > 0 && nowMs - this.holdMovingMs >= this.config.stallMs) {
           this.reason = 'timeout';
         }

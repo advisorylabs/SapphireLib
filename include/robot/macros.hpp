@@ -6,14 +6,13 @@
  * it sits outside include/sapphirelib and is kept out of the library archive
  * (see EXCLUDE_SRC_FROM_LIB in the Makefile).
  *
- * The robot starts with the claw open and the lift at the bottom, and autonomous's start closes the claw on the preload (see Bottom
- * lift). Scoring beats every other macro, and once
- * a score has started nothing interrupts it, but for L2 while it waits on the
- * robot to back off (see L2).
+ * The robot starts with the claw open and the lift at the bottom, and autonomous's start closes the
+ * claw on the preload (see Bottom lift). Scoring beats every other macro, and once a score has
+ * started nothing interrupts it, but for L2 while it waits on the robot to back off (see L2).
  *
  * Controls:
  *   R1         Open or close the claw. Ignored during a score, which opens it
- *              itself. At the bottom, closing it lifts the lift to 75
+ *              itself. At the bottom, closing it lifts the lift to 85
  *              degrees, and opening it lowers it back (see Bottom lift).
  *              Acts 80ms after the press, or as it's let go if sooner, in
  *              case R2 follows (see R1+R2); so does R2.
@@ -25,7 +24,7 @@
  *              tracking wheel has seen the robot back 3in off the goal, and
  *              only then lowers it to the bottom. At the bottom there's no level below to dip
  *              to, so it just opens the claw, and the lift comes back down
- *              from 75 degrees. The face winks as each score opens the claw,
+ *              from 85 degrees. The face winks as each score opens the claw,
  *              and the LEDs show Scoring while one above the bottom runs
  *              (leds.hpp). A score above the bottom also sets the lift's
  *              memory (see Lift memory).
@@ -69,15 +68,15 @@
  * the same one. Opening an empty claw leaves autoClaw ready for the next
  * pin.
  *
- * Bottom lift: at the bottom level, the lift sits at 75 motor degrees
+ * Bottom lift: at the bottom level, the lift sits at 85 motor degrees
  * whenever the claw is closed, and all the way down whenever it's open. So a
- * grab (autoClaw or R1) lifts it to 75, opening the claw (R1, or R2's score)
+ * grab (autoClaw or R1) lifts it to 85, opening the claw (R1, or R2's score)
  * sends it back down, and the lift coming down to the bottom with the claw
- * closed stops at 75. A grab waits 65ms after the claw closes before it
+ * closed stops at 85. A grab waits 65ms after the claw closes before it
  * lifts, so the jaws are shut before the pin leaves the floor. The claw
  * starts open, so the preload goes in with the program running, and each
  * start of autonomous is a grab on it: the claw closes and the lift rises to
- * 75 (grabPreload(), ahead of the routine). Driver control's start leaves the
+ * 85 (grabPreload(), ahead of the routine). Driver control's start leaves the
  * claw as it is, open if autonomous never ran, so a match's driver control
  * carries on from wherever autonomous left it. Autonomous does the same
  * (setAutoClaw()'s grab, setClawClosed(false), setLiftLevel(goal, 0)). At any
@@ -206,7 +205,7 @@ bool debug();
 /// Closes the claw (true) or opens it (false). Opening disarms autoClaw until
 /// the sensor sees the pin gone, as R1 does, so driver control's first ticks
 /// (or setAutoClaw()'s) don't close it again on a pin autonomous just let go
-/// of. Opening it at the bottom with the lift at 75 degrees sends the lift
+/// of. Opening it at the bottom with the lift at 85 degrees sends the lift
 /// down, as R1 does (Bottom lift); closing it doesn't lift it (only
 /// grabPreload() and setAutoClaw()'s grab do, as autonomous's grabs).
 void setClawClosed(bool closed);
@@ -230,7 +229,7 @@ void resendPistons();
 /// The claw starts open, and each start of autonomous closes it on the
 /// preload: main.cpp's autonomous() calls this ahead of the routine. Closes
 /// the claw, waits kGrabLiftDelayMs (65ms) for the jaws to shut, and sends
-/// the lift up to the bottom level's 75 degrees, as a grab does in driver
+/// the lift up to the bottom level's 85 degrees, as a grab does in driver
 /// control; the routine's first setLiftLevel() or setLiftDeg() takes over
 /// from there. Above the bottom level it only closes the claw. Driver
 /// control's start doesn't grab, so the claw stays open there until R1 or
@@ -245,9 +244,9 @@ void grabPreload();
 /// it must, as autoClaw does: it only grabs with the claw open and armed and
 /// the lift at the bottom (setLiftLevel(goal, 0)) and down there. A task of
 /// its own watches the sensor every 10ms, so it grabs in the middle of a
-/// motion. After a grab at the bottom the lift rises to 75 degrees, the pin
+/// motion. After a grab at the bottom the lift rises to 85 degrees, the pin
 /// off the floor, as driver control's grab does (Bottom lift); raise it
-/// further with setLiftLevel().
+/// further with setLiftLevel(), or have the grab do it (liftOnGrab()).
 ///
 /// Without grabMm it grabs on autoClaw's lead, as driver control does: early
 /// enough at the robot's speed for the jaws to shut with the pin at kGrabMm
@@ -310,7 +309,7 @@ enum class Goal : std::uint8_t { alliance, medium, center };
 /// it does, L9 to any goal's top, with a warning on the terminal. Driver
 /// control carries on from this goal and level, as if R1, L1, L2 and RIGHT
 /// had picked them. At the
-/// bottom it stops at 75 degrees with the claw closed, the pin off the floor,
+/// bottom it stops at 85 degrees with the claw closed, the pin off the floor,
 /// and goes all the way down with it open, as in driver control (Bottom
 /// lift).
 /// Sending it up shows the LEDs' LiftGauge for a second (leds.hpp), as L1
@@ -322,6 +321,27 @@ void setLiftLevel(Goal goal, int level);
 /// isn't a number is ignored. Driver control goes back to the level the last
 /// setLiftLevel() picked (the bottom if none did).
 void setLiftDeg(double deg);
+
+/// For the next autonomous grab (setAutoClaw()'s): the lift on up to `goal`'s
+/// `level` the moment the jaws are shut on the Pin, rather than when the
+/// routine gets round to setLiftLevel(). With `clearIn` above 0, the grab
+/// holds the Pin at 85 degrees until the robot has driven that far back from
+/// the furthest it got after the grab (by the vertical tracking wheel, either
+/// way), then lifts: a Pin pulled out of a loader clears it first. Cancelled by the routine's own
+/// setLiftLevel(), setLiftDeg() or setClawClosed(), by the claw opening, when
+/// autonomous ends, and by driver control. Logged as lift_on_grab events.
+///
+///   macros::setAutoClaw(true);
+///   macros::liftOnGrab(macros::Goal::alliance, 3);     // stack: up at once
+///   macros::liftOnGrab(macros::Goal::alliance, 4, 6);  // loader: 6in out
+void liftOnGrab(Goal goal, int level, double clearIn = 0.0);
+
+/// After a routine's score: the lift down to the bottom once the robot has
+/// backed 3 in off the goal (by the vertical tracking wheel), as R2's score
+/// does, instead of waiting for a later setLiftLevel(). Lowering with the open
+/// claw still around the Pin drags it off the goal. setLiftLevel(),
+/// setLiftDeg(), liftOnGrab() and driver control replace it.
+void lowerAfterBackOff();
 
 /// Where the level the last setLiftLevel() picked sits, in motor degrees up
 /// from the bottom switch (the bottom if none did): for a setLiftDeg() a set

@@ -80,10 +80,9 @@ void update(Controller& controller) {
     // fresh press to turn nonstop.
     if (controller.resumed()) stop();
 
-    // A press only counts once the half turn before it has finished, so
-    // presses on a jammed mechanism don't pile up half turns for it to spin
-    // through once it's free. An ignored press can't turn it nonstop either.
-    if (controller.pressed(kButton) && (!target || turnDone())) {
+    // Every press counts, even while the half turn before it is still going:
+    // two quick presses turn it two half turns.
+    if (controller.pressed(kButton)) {
         if (!target) {
             const double position = motor().get_position();
             // Unplugged: nothing to turn, and nowhere to count half turns from.

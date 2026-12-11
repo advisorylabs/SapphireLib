@@ -25,7 +25,9 @@
  * autoClaw 'on' or 'off' (macros::setAutoClaw()), lift { goal, level } (macros::setLiftLevel()), halfTurns (the half-turn
  * motor's halfturn::turn(); the start's finish before the robot moves) as the plan reaches the point, and turnToDeg (a
  * turn in place, at least turnMinVolts if set: turnTo()'s Options::minVolts; liftAfterTurn moves the
-   * point's lift to after that turn, before it drives on), waitMs (pros::delay() after the point's
+   * point's lift to after that turn, before it drives on; liftOnGrab moves it to the moment the grab
+   * of the autoClaw 'on' before it shuts the claw, macros::liftOnGrab(), grabClearIn inches from the
+   * grab if set), waitMs (pros::delay() after the point's
  * actions, and at the start after the half turns' wait: the routine waits, and the robot with it
  * unless the point is partway through a leg)
  * and score (autons.cpp's scoreOnGoal()) with the robot
@@ -85,7 +87,9 @@
     { goal: 'center', label: 'CENTER', top: 5 },
   ];
   // everything a point can do, as its fields
-  const POINT_FIELDS = ['claw', 'autoClaw', 'lift', 'liftAfterTurn', 'halfTurns', 'waitMs', 'turnToDeg', 'turnMinVolts', 'score', 'loop'];
+  // a scoring leg's TrajectoryFollowConfig::stallMs (routineSteps())
+  const GOAL_STALL_MS = 100;
+  const POINT_FIELDS = ['claw', 'autoClaw', 'lift', 'liftAfterTurn', 'liftOnGrab', 'grabClearIn', 'halfTurns', 'waitMs', 'turnToDeg', 'turnMinVolts', 'score', 'loop'];
   // the most times round a loop, and how far its last point may end from its first
   const kMaxLoopCount = 20;
   const kLoopGapIn = 2;
@@ -299,14 +303,19 @@
     const w = doc.waypoints[j];
     if (!w) return;
     const none = value === null || value === undefined || value === false || value === '' ||
-      ((field === 'halfTurns' || field === 'turnMinVolts' || field === 'waitMs') && !(value > 0));
+      ((field === 'halfTurns' || field === 'turnMinVolts' || field === 'waitMs' || field === 'grabClearIn') && !(value > 0));
     if (none) delete w[field];
     else w[field] = value;
     if (field === 'turnToDeg' && none) {
       delete w.turnMinVolts;
       delete w.liftAfterTurn;
     }
-    if (field === 'lift' && none) delete w.liftAfterTurn;
+    if (field === 'lift' && none) {
+      delete w.liftAfterTurn;
+      delete w.liftOnGrab;
+      delete w.grabClearIn;
+    }
+    if (field === 'liftOnGrab' && none) delete w.grabClearIn;
   }
 
   /**
@@ -572,11 +581,55 @@
     return !!(w.lift && w.liftAfterTurn && Number.isFinite(w.turnToDeg));
   }
 
-  function instantSteps(w, j) {
+  /**
+   * The lifts that go on a grab (liftOnGrab): each autoClaw 'on' point j with the first later point
+   * that lifts on its grab, with no claw, autoClaw or score from j up to it. In a loop that ends
+   * before that point, the search goes on round the loop, from just after its first point: the
+   * grab is for the next time round (nextLoop). Returns { byClaw: Map(j -> { at, nextLoop }), moved:
+   * Set of those points }: their lift goes out after j's setAutoClaw(true) instead of at the point.
+   * One with no such autoClaw before it lifts at its point.
+   */
+  function grabLiftsOf(doc) {
+    const byClaw = new Map();
+    const moved = new Set();
+    const ws = doc.waypoints;
+    const loops = validLoops(doc);
+    ws.forEach((w, j) => {
+      if (w.autoClaw !== 'on') return;
+      let nextLoop = false;
+      for (let k = j + 1; k < ws.length; ++k) {
+        const v = ws[k];
+        if (v.lift && v.liftOnGrab && v.lift.level > 0) {
+          byClaw.set(j, { at: k, nextLoop });
+          moved.add(k);
+          return;
+        }
+        if (v.claw || v.autoClaw || v.score) return;
+        // the loop's last point, with j inside it: round again from just after its first
+        const loop = loops.find((l) => l.to === k && l.from < j);
+        if (loop && !nextLoop) {
+          nextLoop = true;
+          k = loop.from;
+        }
+      }
+    });
+    return { byClaw, moved };
+  }
+
+  const kNoGrabLifts = { byClaw: new Map(), moved: new Set() };
+
+  function instantSteps(w, j, grabs = kNoGrabLifts) {
     const out = [];
     if (w.claw) out.push({ op: 'claw', j, closed: w.claw === 'close' });
     if (w.autoClaw) out.push({ op: 'autoClaw', j, on: w.autoClaw === 'on' });
-    if (w.lift && !liftsAfterTurn(w)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
+    if (grabs.byClaw.has(j)) {
+      const { at, nextLoop } = grabs.byClaw.get(j);
+      const v = grabs.doc.waypoints[at];
+      const step = { op: 'liftOnGrab', j, goal: v.lift.goal, level: v.lift.level, clearIn: v.grabClearIn > 0 ? v.grabClearIn : 0 };
+      if (nextLoop) step.nextLoop = true;
+      out.push(step);
+    }
+    if (w.lift && !liftsAfterTurn(w) && !grabs.moved.has(j)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
     if (w.halfTurns > 0) out.push({ op: 'halfTurn', j, count: w.halfTurns });
     return out;
   }
@@ -586,14 +639,14 @@
     return w.waitMs > 0 ? [{ op: 'wait', j, ms: Math.round(w.waitMs) }] : [];
   }
 
-  function holdSteps(w, j) {
+  function holdSteps(w, j, grabs = kNoGrabLifts) {
     const out = [];
     if (Number.isFinite(w.turnToDeg)) {
       const turn = { op: 'turn', j, headingDeg: w.turnToDeg };
       if (w.turnMinVolts > 0) turn.minVolts = w.turnMinVolts;
       out.push(turn);
     }
-    if (liftsAfterTurn(w)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
+    if (liftsAfterTurn(w) && !grabs.moved.has(j)) out.push({ op: 'lift', j, goal: w.lift.goal, level: w.lift.level });
     if (w.score) out.push({ op: 'score', j });
     return out;
   }
@@ -622,9 +675,10 @@
     const w0 = doc.waypoints[0] || { xIn: 0, yIn: 0, headingDeg: 0 };
     const steps = [{ op: 'setPose', xIn: w0.xIn, yIn: w0.yIn, headingDeg: Number.isFinite(w0.headingDeg) ? w0.headingDeg : 0 }];
     if (!doc.waypoints.length) return steps;
-    steps.push(...instantSteps(w0, 0));
+    const grabs = Object.assign({ doc }, grabLiftsOf(doc));
+    steps.push(...instantSteps(w0, 0, grabs));
     if (w0.halfTurns > 0) steps.push({ op: 'waitHalfTurn', j: 0, timeoutMs: halfTurnWaitMs(w0.halfTurns) });
-    steps.push(...waitSteps(w0, 0), ...holdSteps(w0, 0));
+    steps.push(...waitSteps(w0, 0), ...holdSteps(w0, 0, grabs));
     const loops = validLoops(doc);
     let open = null;
     legs.forEach((leg, k) => {
@@ -637,7 +691,7 @@
       const inner = [];
       for (let j = leg.first + 1; j <= leg.last; ++j) {
         const w = doc.waypoints[j];
-        if (instantSteps(w, j).length || waitSteps(w, j).length) inner.push(j);
+        if (instantSteps(w, j, grabs).length || waitSteps(w, j).length) inner.push(j);
       }
       if (!inner.length) {
         steps.push({ op: 'follow', leg: k, async: false });
@@ -646,11 +700,11 @@
         for (const j of inner) {
           // never reached (held up until the motion timed out): the rest isn't done either
           const w = doc.waypoints[j];
-          steps.push({ op: 'waitPoint', leg: k, local: j - leg.first, j }, ...instantSteps(w, j), ...waitSteps(w, j));
+          steps.push({ op: 'waitPoint', leg: k, local: j - leg.first, j }, ...instantSteps(w, j, grabs), ...waitSteps(w, j));
         }
         steps.push({ op: 'waitMotion' });
       }
-      if (leg.last > 0) steps.push(...holdSteps(doc.waypoints[leg.last], leg.last));
+      if (leg.last > 0) steps.push(...holdSteps(doc.waypoints[leg.last], leg.last, grabs));
       if (open && open.to === leg.last) {
         steps.push({ op: 'loopEnd' });
         open = null;
@@ -658,11 +712,21 @@
     });
     if (open) steps.push({ op: 'loopEnd' });
     // the lifts inside a loop above the bottom climb each time round; one to the bottom stays
+    // (a lift on a grab for the next time round climbs one more, and only if there is one: loopCount)
     let climb = 0;
+    let count = 0;
     for (const step of steps) {
-      if (step.op === 'loopStart') climb = step.liftPerLoop || 0;
-      else if (step.op === 'loopEnd') climb = 0;
-      else if (climb && step.op === 'lift' && step.level > 0) step.perLoop = climb;
+      if (step.op === 'loopStart') {
+        climb = step.liftPerLoop || 0;
+        count = step.count;
+      } else if (step.op === 'loopEnd') {
+        climb = 0;
+      } else if (step.op === 'liftOnGrab' && step.nextLoop) {
+        step.loopCount = count;
+        if (climb) step.perLoop = climb;
+      } else if (climb && (step.op === 'lift' || step.op === 'liftOnGrab') && step.level > 0) {
+        step.perLoop = climb;
+      }
     }
     // a turn the next leg drives on from is chained (Options::chain): it ends within 5 degrees, still
     // turning, and the trajectory takes the rest out as it pulls away, instead of settling first
@@ -672,10 +736,19 @@
     // Pin's last turn, SL000174-179)
     steps.forEach((step, i) => {
       if (step.op === 'turn') {
-        const next = steps.slice(i + 1).find((s) => s.op !== 'lift' && s.op !== 'loopStart');
+        const next = steps.slice(i + 1).find((s) => !['lift', 'liftOnGrab', 'loopStart', 'loopEnd'].includes(s.op));
         if (next && next.op === 'follow') step.chain = true;
       }
       if (step.op === 'follow' && Number.isFinite(doc.waypoints[legs[step.leg].last].turnToDeg)) step.chain = true;
+      // a leg onto a goal it scores on gives up its hold once the robot stops closing in for
+      // GOAL_STALL_MS: pressed on the goal 2-3in short and 3-17 deg off, it can't settle, and it
+      // stood there 0.45-0.65s past the plan's end each time (SL000224)
+      if (step.op === 'follow' && !step.chain) {
+        // after the leg: past its waitMotion when its points' actions run while it drives
+        const after = step.async ? steps.findIndex((s, n) => n > i && s.op === 'waitMotion') + 1 : i + 1;
+        const next = after > 0 && steps.slice(after).find((s) => !['lift', 'liftOnGrab', 'loopEnd'].includes(s.op));
+        if (next && next.op === 'score') step.stallMs = GOAL_STALL_MS;
+      }
     });
     return steps;
   }
@@ -700,11 +773,12 @@
     const labels = ACTIONS.filter((action) => w[action.field] === action.value).map((action) => action.label);
     if (w.autoClaw) labels.push(`autoClaw ${w.autoClaw}`);
     const liftText = w.lift ? (w.lift.level === 0 ? 'lift down' : `lift ${liftLabel(w.lift)}`) : '';
-    if (w.lift && !liftsAfterTurn(w)) labels.push(liftText);
+    const onGrab = w.lift && w.liftOnGrab ? ` on grab${w.grabClearIn > 0 ? ` +${num(w.grabClearIn)}in` : ''}` : '';
+    if (w.lift && !liftsAfterTurn(w)) labels.push(liftText + onGrab);
     if (w.halfTurns > 0) labels.push(w.halfTurns === 1 ? 'half turn' : `${w.halfTurns} half turns`);
     if (w.waitMs > 0) labels.push(`wait ${num(w.waitMs)} ms`);
     if (Number.isFinite(w.turnToDeg)) labels.push(`turn to ${num(w.turnToDeg)}°${w.turnMinVolts > 0 ? ` at ${num(w.turnMinVolts)}V+` : ''}`);
-    if (liftsAfterTurn(w)) labels.push(`then ${liftText}`);
+    if (liftsAfterTurn(w)) labels.push(`then ${liftText}${onGrab}`);
     if (w.score) labels.push('score');
     if (w.loop) {
       const climb = loopClimb(w.loop);
@@ -754,10 +828,12 @@
     return fields.length ? `{${fields.join(', ')}}` : '';
   }
 
-  // a lift's level in the routine: in a loop, climbing perLoop each time round (i)
+  // a lift's level in the routine: in a loop, climbing perLoop each time round (i); a lift on a grab
+  // for the next time round, one more (i + 1)
   function liftLevelCpp(step) {
     const p = step.perLoop || 0;
     if (!p) return String(step.level);
+    if (step.nextLoop) return p === 1 ? `${step.level} + (i + 1)` : `${step.level} + ${p} * (i + 1)`;
     if (p === 1) return `${step.level} + i`;
     if (p === -1) return `${step.level} - i`;
     return p > 0 ? `${step.level} + ${p} * i` : `${step.level} - ${-p} * i`;
@@ -820,6 +896,12 @@
         case 'claw': emit(`    macros::setClawClosed(${step.closed});`); break;
         case 'autoClaw': emit(`    macros::setAutoClaw(${step.on});`); break;
         case 'lift': emit(`    macros::setLiftLevel(macros::Goal::${step.goal}, ${liftLevelCpp(step)});`); break;
+        case 'liftOnGrab': {
+          const call = `macros::liftOnGrab(macros::Goal::${step.goal}, ${liftLevelCpp(step)}${step.clearIn > 0 ? `, ${num(step.clearIn)}` : ''});`;
+          // for the next time round: none after the last
+          emit(step.nextLoop ? `    if (i + 1 < ${step.loopCount}) ${call}` : `    ${call}`);
+          break;
+        }
         case 'loopStart':
           emit(`    for (int i = 0; i < ${step.count}; i++) {`);
           inLoop = true;
@@ -832,7 +914,7 @@
         case 'waitHalfTurn': emit(`    halfturn::waitForTurn(${step.timeoutMs});`); break;
         case 'wait': emit(`    pros::delay(${step.ms});`); break;
         case 'follow': {
-          const call = `followTrajectory(${names[step.leg]}${step.chain ? ', {.chain = true}' : ''})`;
+          const call = `followTrajectory(${names[step.leg]}${followOptionsCpp(step)})`;
           emit(step.async ? `    runAsync([] { ${call}; });` : `    ${call};`);
           break;
         }
@@ -845,6 +927,14 @@
     }
     lines.push('}');
     return lines.join('\n');
+  }
+
+  // a follow step's TrajectoryFollowConfig, or '' for none
+  function followOptionsCpp(step) {
+    const fields = [];
+    if (step.stallMs) fields.push(`.stallMs = ${step.stallMs}`);
+    if (step.chain) fields.push('.chain = true');
+    return fields.length ? `, {${fields.join(', ')}}` : '';
   }
 
   // a turn step's Options for turnTo(), or '' for none
@@ -1492,6 +1582,19 @@
       liftAfter.checked = !!w.liftAfterTurn;
       liftAfter.disabled = !(turning && w.lift);
       liftAfter.addEventListener('change', () => set('liftAfterTurn', liftAfter.checked));
+      const liftGrab = el('input', { type: 'checkbox', 'aria-label': `Point ${j} lifts on the grab`,
+        title: `Move this lift to the moment the autoClaw before point ${j} grabs: macros::liftOnGrab() right after its ` +
+          'setAutoClaw(true), so the lift starts up as the claw shuts. Needs a lift above the bottom here, and an autoClaw on ' +
+          'before it with no claw, autoClaw or score between' });
+      liftGrab.checked = !!w.liftOnGrab;
+      liftGrab.disabled = !(w.lift && w.lift.level > 0);
+      liftGrab.addEventListener('change', () => set('liftOnGrab', liftGrab.checked));
+      const grabClear = numberInput(w.liftOnGrab && w.grabClearIn > 0 ? w.grabClearIn : '', 1,
+        (v) => set('grabClearIn', Number.isFinite(v) ? Math.max(0, Math.min(48, v)) : null), {
+          disabled: !w.liftOnGrab, min: 0, max: 48, placeholder: '0', 'aria-label': `Point ${j} lift on grab after inches`,
+          title: 'Hold the Pin just off the floor (85°) until the robot has driven this far from where it grabbed, then lift: ' +
+            'out of a loader first. Blank or 0 lifts as soon as the claw is shut',
+        });
       const score = el('input', { type: 'checkbox', 'aria-label': `Point ${j} scores`,
         title: `Score at point ${j}, standing still: autons.cpp's scoreOnGoal(), the dip and let go from the lift's level` });
       score.checked = !!w.score;
@@ -1503,6 +1606,7 @@
         el('div', { class: 'point-row' }, [el('label', { class: 'inline' }, [turnCheck, 'Turn to', turnTo, '°']),
           el('label', { class: 'inline' }, ['at least', turnMin, 'V']),
           el('label', { class: 'inline' }, [liftAfter, 'Lift after']),
+          el('label', { class: 'inline' }, [liftGrab, 'Lift on grab, after', grabClear, 'in']),
           el('label', { class: 'inline' }, [score, 'Score'])]),
         el('div', { class: 'point-row' }, [el('label', { class: 'inline' }, ['Loop back to point', loopFrom]),
           el('label', { class: 'inline' }, ['×', loopCount]),
@@ -2062,6 +2166,7 @@
     legsOf,
     planLegs,
     routineSteps,
+    grabLiftsOf,
     loopsOf,
     validLoops,
     loopDrivingS,

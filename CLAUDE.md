@@ -46,8 +46,8 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   minTurnVolts 2.5 checked (creeps 65-70 deg/s, no stall or overshoot), minForwardVolts 1.5
   unchecked. autons.cpp routines were tuned on the holonomic drive: recheck them on the tank.
 - Y (half_turn.cpp, 2026-11-28): port 4's motor 180 deg per press, nonstop once held
-  kHalfTurnHoldDelayMs, finishing its half turn on release; presses before a half turn ends
-  (kHalfTurnDoneDeg) are ignored, so nothing queues. Not in the sim; its
+  kHalfTurnHoldDelayMs, finishing its half turn on release; every press adds a half turn, even
+  mid-turn (user 2026-12-10: two quick taps = two half turns). Not in the sim; its
   cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot. The planner's
   half turns at the start get halfturn::waitForTurn(500 per half turn + 500 ms) before driving
   (user 2026-12-09); elsewhere the robot drives on while they turn.
@@ -92,7 +92,8 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
 - SL173-179 (3 deg from SL175): the start jump is gone. Of ~17s, ~7s was end holds: scoring legs
   pushed the goal 2-3in short at 6-9V (turn stuck up to 21 deg) for the whole 1.5s overtime, leg 2
   crept 0.1 in/s at 1.2V. TrajectoryFollowConfig::stallMs 300 (tank): the hold gives up once the
-  robot stands still (<1 in/s, <3 deg/s). SL173/177 hung at leg 2's cusp: paused there, RAMSETE's
+  robot stops closing in (no error 0.3in / 1 deg below its best; by speed it never fired on a goal,
+  odometry rocks 4-6 in/s there, SL224). The planner gives legs onto a scored goal stallMs 100. SL173/177 hung at leg 2's cusp: paused there, RAMSETE's
   gain (the reference's speed) is 0, 0.6V for 2.5s; the tank's plan now waits only while its
   reference moves >= 6 in/s. Turns a leg drives on from are chained (planner Copy C++; ~0.3s each).
   Sim-checked only. A planner turn can set its least volts ("at least V", points field
@@ -111,11 +112,58 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   once more after the motion ends now (the sim's auton.js already did).
 - SL193-196: each score waited out waitForLift(1500): carrying a stack the lift stalls ~15.5 deg
   short (kP 0.1, no kI, 2.5V), just past kLiftToleranceDeg 15. waitForLift() now also ends once
-  the lift stands still 150ms within 30 deg (event lift_still), and kLiftGravityVolts 1.08 -> 2.0
+  the lift stands still 150ms within 30 deg (event lift_still), and kLiftGravityVolts 1.08 -> 2.0 (-> 3.0 2026-12-10)
   (user: 3 if it needs over 2.5V to hold, else 2); sim mirrors both. Unchecked on the robot. Leg 4 still takes a 4-5in -y correction (SL175/178/179), unexplained.
 - Refine on SL173-179: PIDs no change (turn's unsettled steps are goal pushes; 1 drive step). MCL
   tuner (calibrated world, 40 evals) no change (holdout "none"). Calibration: noise 0.33x the sim's,
   outliers 0.8%, dropouts 31%, right sensor (rightIn 3.6) reads 0.97in short (n 203, others ~0).
+
+## Skills back-ups (2026-12-10, SL216-220 Skills, SL208-218 Triple Pin)
+- "Skills" is skillsNew(). Its back-ups off the first goal to the loader line (kSkillsNew6 to y
+  -57.5, kSkillsNew8 to -55.5, 98 deg reverse curves) planned ~40 in/s and ~170 deg/s: one side
+  saturated (11.5V vs ~2V), the robot lagged 5-7in, then skidded ~3in sideways toward the end
+  wall. Every one of 12 ended at y -60.5..-62 (left sensor 2.6-5.6in off the wall, so the pose was
+  right); the swing put a corner within ~1in of it. 2026-12-10 rewrite (user: too slow at 22 in/s):
+  straight back to (-48, -56), turnTo(270), then the run-in via (-55, -57.5) as leg 14 does; planned
+  0.95s per back-up vs 1.87s, 21.5s vs 23.7s whole (logged models). Unchecked on the robot.
+- Lift on grab (SL221-222: each level went up 0.4-1.2s after its grab): macros::liftOnGrab(goal,
+  level, clearIn) after setAutoClaw(true); the planner's lift point "Lift on grab, after N in"
+  (liftOnGrab, grabClearIn; a loop's grab lifts for the next time round, `if (i + 1 < n)`). Stack
+  grabs lift at once, loader grabs hold 85 until 6in out (clearIn by the vertical wheel; 6 a guess).
+- Grab lift 75 -> 85 (user) and kLiftGravityVolts 2 -> 3 (user's rule): loaded, the 75 stalled at
+  55-65 on 3.0-3.3V. The sim's lift carries no Pin weight, so there 3V rides ~17 deg high; the sim's
+  ALLIANCE table (150/282/540...) isn't the C++'s (175/305/490...). The planner's sim scores only
+  2 of Skills (old routine too). SL219 missed the stack and leg 4 hung
+  27in short.
+- SL224 (new Skills): the first 5 loader visits never grabbed (the robot ran in 3in high: the
+  chained back-up ends ~1.3in short, a turn shifted it up to 2.4in, and the plan's S onto the line
+  swung 19 deg), so autoClaw shut on the goal's stack and scored at the bottom. 2026-12-10: loader
+  line y -59 (user: 1.5in lower), back-up to y -58.06 and turnTo(266), then a straight slant in
+  (heading 266, no S). Points 3, 7, 9 stopped for no reason (stopAtEnd); off now, onto the floor
+  stacks capped 30 in/s (grabs closed at 28-32). Goal holds stood 0.45-0.65s past the plan (the
+  stall fix above). liftOnGrab's clearIn counts from the furthest the wheel got after the grab (it
+  rolls on ~1.5in). 20.51s planned (was 21.51). Unchecked on the robot.
+- SL227: both floor stacks were 2.3-2.5in left of the robot at the claw close (robot right, the
+  user saw ~1.5): it came off the curved back-ups 11-12 deg clockwise of the plan, still turning
+  back at the stack. The points were already on the stacks (field.js (-T,-T), (-2T,-2T)). Now
+  straight back off the goal, turnTo() aimed at the stack (chained, ends within 5 deg), straight
+  through it. Opening score: the goal stopped it 2.2in short while the plan braked from 22 in/s,
+  so it met the goal at ~0; point 1 is 2.5in deeper (still 22 in/s at contact, no accel change).
+  First stack point moved +1in x and y (user, 2026-12-11). scoreOnGoal() now ends with
+  macros::lowerAfterBackOff(): the lift goes down once the robot has backed 3in off (R2's
+  kScoreBackOffIn), not at the back-up's end (0.9-1.1s after the release in SL227).
+  Then (user): loader line back up to y -58.25, 6 half turns on the way to the wall toggle (was
+  4), goal 2's loop 3 times (L2-L4), point 19 1in lower (it clipped the goal going over).
+- SL234: the lift reached every target (within 8 deg; 2.5A per motor, L6 in 1.6s); the "short"
+  one was goal 2's second trip, whose loader grab missed, so it scored at the bottom. The toggle
+  run never reached the wall (left side ~4.5in off, the robot 2-3.5in above the plan all the way):
+  point 20 now y -66 (contact ~-63.5), 19 at -61, 19->20 its own section at 20 in/s. "Skills" is
+  skillsRoutine(): kSkillsMcl false runs it without MCL corrections (user), though MCL fit the
+  walls to 0.1-0.4in while raw odometry drifted 6-7in in x.
+- autoClaw's 5V cap (auton::setSpeedLimit()) never reaches followTrajectory(), and a routine turns
+  autoClaw on mid-leg anyway; SL234's loader grabs came in at 17-42 in/s. Skills' loader run-ins
+  (sections into 13, 18, 24 from 23, 29) are capped 23 in/s, 5V on the logged models (user).
+  First stack point back on (-T, -T). Triple Pin SL208-218: all 10 complete, ~11s.
 
 ## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
 - Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in
@@ -171,8 +219,8 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   5.61in Goal rests on a 5in notch's corners, its middle 1.89in past the front edge. Point x3/x6
   zoom. autons.cpp's kFrontIn 8.35 and routines.js's 17in length are the old robot's.
 - Autonomous's bottom lift matches driver control's (2026-12-08, user): an autoClaw grab lifts to
-  75 deg kGrabLiftDelayMs later, setClawClosed(false) at the bottom sends it down from 75, and
-  setLiftLevel(goal, 0) with the claw shut stops at 75. Before, the lift stayed at 75 after
+  85 deg (75 before 2026-12-10) kGrabLiftDelayMs later, setClawClosed(false) at the bottom sends it
+  down from there, and setLiftLevel(goal, 0) with the claw shut stops there. Before, the lift stayed up after
   grabPreload(), so autoClaw (which needs it down) never grabbed after opening the claw. The sim
   mirrors it; its macros have grabPreload(), which the planner's Run calls first.
 - Planner points can also turn autoClaw on/off (setAutoClaw; needs the claw open and empty, and

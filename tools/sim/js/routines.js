@@ -345,6 +345,7 @@
     m.setLiftDeg(m.liftScoreDeg());
     yield* m.waitForLift(kScoreReleaseMs);
     m.setClawClosed(false);
+    m.lowerAfterBackOff();
     yield* a.delay(100); // the claw open before backing off
   }
 

@@ -68,7 +68,7 @@ test('down at the bottom, the lift rests on its stop with the claw open, and hol
   const sim = run(kClear, function* (a, m) {
     m.setLiftLevel(m.Goal.alliance, 2);
     yield* m.waitForLift(1500);
-    // the preload still in the claw: macros.cpp's Bottom lift stops it at 75 degrees
+    // the preload still in the claw: macros.cpp's Bottom lift stops it at 85 degrees
     m.setLiftLevel(m.Goal.alliance, 0);
     yield* a.delay(1500);
     held = m.status().liftDeg;
@@ -76,7 +76,8 @@ test('down at the bottom, the lift rests on its stop with the claw open, and hol
     m.setClawClosed(false);
     yield* a.delay(1500);
   });
-  assert.ok(Math.abs(held - 75) <= 15, `held at ${held}`);
+  // kLiftGravityVolts 3.0 is for a Pin's weight, which the sim's lift doesn't carry: it rides above
+  assert.ok(held >= 75 && held <= 110, `held at ${held}`);
   assert.ok(sim.robot.macros.liftAtBottom());
 });
 
@@ -93,7 +94,7 @@ test('an autonomous autoClaw grab lifts the Pin off the floor, as driver control
   const st = sim.robot.macros.status();
   assert.ok(st.clawClosed && sim.robot.macros.pinInClaw(), 'grabbed');
   assert.ok(before < 5, `down before the grab: ${before}`);
-  assert.ok(Math.abs(st.liftDeg - 75) <= 15, `lifted to ${st.liftDeg}`);
+  assert.ok(st.liftDeg >= 75 && st.liftDeg <= 110, `lifted to ${st.liftDeg}`);
 });
 
 test('opening the claw over a Goal with the lift up stacks the Pin at the Goal\'s next level', () => {
@@ -243,4 +244,72 @@ test('autoClaw waits for the claw to have been empty: started on a Pin, it doesn
   }, { preload: false });
   assert.equal(sim.robot.macros.clawClosed(), false);
   assert.ok(sim.robot.macros.pinInClaw());
+});
+
+test('liftOnGrab(): the grab sends the lift on to its level at once, or once the robot has backed out', () => {
+  // as the autoClaw test above: the yellow Pin 19in ahead of the claw
+  const grab = (clearIn, backIn) => {
+    let atGrab = null;
+    let afterBack = null;
+    const sim = run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+      yield* a.delay(500);
+      m.setAutoClaw(true);
+      m.liftOnGrab(m.Goal.alliance, 3, clearIn);
+      yield* a.drive(22, { timeoutMs: 3000 });
+      yield* a.delay(300);
+      atGrab = m.status();
+      yield* a.drive(-backIn, { timeoutMs: 2000 });
+      yield* a.delay(1200);
+      afterBack = m.status();
+    }, { preload: false });
+    assert.ok(sim.robot.macros.status().clawClosed, 'grabbed');
+    return { atGrab, afterBack };
+  };
+  const now = grab(0, 2);
+  assert.equal(now.atGrab.level, 3, 'L3 as the claw shut');
+  assert.ok(now.atGrab.liftDeg > 150, `already climbing: ${now.atGrab.liftDeg}`);
+  const out = grab(6, 10);
+  assert.equal(out.atGrab.level, 0, 'held at the bottom level until out');
+  assert.ok(out.atGrab.liftDeg < 120, `just off the floor until out: ${out.atGrab.liftDeg}`);
+  assert.equal(out.afterBack.level, 3, 'L3 once backed out');
+  assert.ok(Math.abs(out.afterBack.liftDeg - 540) <= 30, `at L3: ${out.afterBack.liftDeg}`);
+});
+
+test('lowerAfterBackOff(): with the claw open, the lift holds until the robot backs 3in off, then goes down', () => {
+  const lower = (backIn) => {
+    let before = null;
+    let after = null;
+    run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+      m.setLiftLevel(m.Goal.alliance, 2);
+      yield* m.waitForLift(2000);
+      m.setClawClosed(false);
+      m.lowerAfterBackOff();
+      yield* a.delay(400);
+      before = m.status();
+      if (backIn) yield* a.drive(-backIn, { timeoutMs: 2000 });
+      yield* a.delay(1500);
+      after = m.status();
+    }, { preload: false });
+    return { before, after };
+  };
+  const stay = lower(0);
+  assert.equal(stay.before.level, 2, 'held while still on the goal');
+  assert.equal(stay.after.level, 2, 'never backed off: still up');
+  const down = lower(6);
+  assert.equal(down.after.level, 0, 'down once backed off');
+  assert.ok(down.after.liftDeg < 30, `at the bottom: ${down.after.liftDeg}`);
+});
+
+test('liftOnGrab(): the routine moving the lift itself cancels it', () => {
+  const sim = run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrab(m.Goal.alliance, 3);
+    m.setLiftLevel(m.Goal.alliance, 0);
+    yield* a.drive(22, { timeoutMs: 3000 });
+    yield* a.delay(600);
+  }, { preload: false });
+  const st = sim.robot.macros.status();
+  assert.ok(st.clawClosed, 'grabbed');
+  assert.equal(st.level, 0);
 });
