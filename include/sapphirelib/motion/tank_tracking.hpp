@@ -225,6 +225,8 @@ private:
     std::uint32_t lastMs_ = 0;
     bool started_ = false;
     bool wasHolding_ = false;
+    // holding, or the plan paused waiting for the robot: where stallMs watches it
+    bool wasStuck_ = false;
     double finalErrorIn_ = 0.0;
     TrajectoryProgress progress_;
     std::size_t piece_ = 0;

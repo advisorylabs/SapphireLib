@@ -185,8 +185,10 @@ struct TrajectoryFollowConfig {
      * milliseconds, instead of pushing on
      * to the overtime: a robot pressed against a goal, or creeping under the motors' static
      * friction, isn't getting there. The Triple Pin's holds pushed a goal at 6-9V for the whole
-     * 1.5s overtime, three times a run, and crept 0.1 in/s at 1.2V on another (SL000173-179). 0
-     * holds to the overtime. 300 by default
+     * 1.5s overtime, three times a run, and crept 0.1 in/s at 1.2V on another (SL000173-179). The
+     * same goes for a plan paused for the robot (maxLagIn) that stops closing in on it: one stopped
+     * by a goal short of the plan's end never got to its hold (SL000244). 0 holds to the overtime.
+     * 300 by default
      */
     std::uint32_t stallMs = 300;
 
@@ -229,6 +231,17 @@ struct TrajectoryFollowConfig {
      * follows to the end
      */
     std::function<bool()> until;
+
+    /**
+     * auton::followTrajectory() only: start the trajectory from where the robot is, if that's
+     * within this many inches of its first point (0, the default: from the first point, as
+     * planned). The first point's place and heading become the robot's, the points after it move
+     * by that offset fading to none at the last, and the trajectory is planned again from there, so a robot that stopped short or a little to the side drives a
+     * path that starts under it instead of steering onto one that starts elsewhere. Kept as
+     * planned (logged traj_start,kept) past it, already past half way to the next point, or
+     * turned more than 30 degrees from the first point's heading
+     */
+    double startFromRobotIn = 0.0;
 };
 
 } // namespace sapphirelib::motion

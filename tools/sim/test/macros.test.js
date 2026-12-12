@@ -313,3 +313,135 @@ test('liftOnGrab(): the routine moving the lift itself cancels it', () => {
   assert.ok(st.clawClosed, 'grabbed');
   assert.equal(st.level, 0);
 });
+
+test('countScore(): a grab still held 6in on carries; an open claw lowers the goal\'s later levels one, until its L1 or another goal', () => {
+  let held = null;
+  let empty = null;
+  const levels = [];
+  run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    yield* a.drive(22, { timeoutMs: 3000 });
+    yield* a.delay(300);
+    yield* a.drive(-10, { timeoutMs: 2000 });
+    held = m.countScore();
+    m.setClawClosed(false);
+    empty = m.countScore(); // nothing grabbed: an empty score
+    m.setLiftLevel(m.Goal.alliance, 3);
+    levels.push(m.liftLevel()); // one lower
+    m.setLiftLevel(m.Goal.alliance, 0);
+    levels.push(m.liftLevel()); // the bottom stays
+    m.setLiftLevel(m.Goal.alliance, 1);
+    m.setLiftLevel(m.Goal.alliance, 3);
+    levels.push(m.liftLevel()); // a goal's L1 starts the count again
+    empty = empty || m.countScore();
+    m.setLiftLevel(m.Goal.medium, 3);
+    levels.push(m.liftLevel()); // so does another goal
+    yield* a.delay(10);
+  }, { preload: false });
+  assert.equal(held, true);
+  assert.equal(empty, false);
+  assert.deepEqual(levels, [2, 0, 3, 3]);
+});
+
+test('autoClaw gives up on a grab that never came: driven in and backed out, it\'s off and its liftOnGrab lifts open', () => {
+  // facing away from every Pin: nothing to grab
+  let afterIn = null;
+  let afterOut = null;
+  let level = null;
+  run({ xIn: -48, yIn: -23.55, headingDeg: 270 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrab(m.Goal.alliance, 4, 6);
+    yield* a.drive(6, { timeoutMs: 2000 });
+    afterIn = m.autoClaw();
+    yield* a.drive(-6, { timeoutMs: 2000 });
+    yield* a.delay(100);
+    afterOut = m.autoClaw();
+    level = m.status().level;
+  }, { preload: false });
+  assert.equal(afterIn, true, 'still on while driving in');
+  assert.equal(afterOut, false, 'off once backed out');
+  assert.notEqual(level, 0, 'its liftOnGrab still lifts (user: clears what got under the claw)');
+});
+
+test('liftOnGrabDeg(): the grab lifts to a height between levels, which counts as the level above and dips toward the one below', () => {
+  // the sim's ALLIANCE: L3 540, L4 730
+  let after = null;
+  let level = null;
+  let dip = null;
+  const sim = run({ xIn: -48, yIn: -23.55, headingDeg: 90 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrabDeg(m.Goal.alliance, 640);
+    yield* a.drive(22, { timeoutMs: 3000 });
+    yield* m.waitForLift(2500);
+    after = m.status();
+    level = m.liftLevel();
+    dip = m.liftScoreDeg();
+  }, { preload: false });
+  assert.ok(sim.robot.macros.status().clawClosed, 'grabbed');
+  assert.ok(Math.abs(after.liftDeg - 640) <= 30, `at 640: ${after.liftDeg}`);
+  assert.equal(level, 4, 'counts as L4');
+  assert.equal(dip, Math.max((640 + 540) / 2 - 30, 540), 'dips from 640 toward L3 (the sim\'s kScoreExtraDipDeg 30)');
+});
+
+test('grabNow(): shuts the claw when autoClaw never fired, and its liftOnGrab goes on; already shut, nothing', () => {
+  // facing away from every Pin: autoClaw sees nothing
+  let shut = null;
+  let again = null;
+  let level = null;
+  run({ xIn: -48, yIn: -23.55, headingDeg: 270 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrab(m.Goal.alliance, 2);
+    yield* a.delay(200);
+    shut = m.grabNow();
+    again = m.grabNow();
+    yield* a.delay(1200);
+    level = m.status().level;
+  }, { preload: false });
+  assert.equal(shut, true, 'closed it');
+  assert.equal(again, false, 'already shut');
+  assert.equal(level, 2, 'liftOnGrab went on');
+});
+
+test('an empty grab check opens the claw, the lift still goes up, and the score counts empty', () => {
+  let carried = null;
+  let st = null;
+  run({ xIn: -48, yIn: -23.55, headingDeg: 270 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrab(m.Goal.alliance, 2);
+    yield* a.delay(200);
+    m.grabNow(); // shut on nothing
+    yield* a.delay(400);
+    yield* a.drive(-10, { timeoutMs: 2000 });
+    yield* a.delay(800);
+    st = m.status();
+    carried = m.countScore();
+  }, { preload: false });
+  assert.equal(st.clawClosed, false, 'open again');
+  assert.equal(st.level, 2, 'lifted to the grab\'s level anyway');
+  assert.ok(st.liftDeg > 100, `up off the floor: ${st.liftDeg}`);
+  assert.equal(carried, false);
+});
+
+test('autoClaw turned off with no grab (a missed floor stack) still lifts, the claw open, and the score counts empty', () => {
+  let st = null;
+  let carried = null;
+  run({ xIn: -48, yIn: -23.55, headingDeg: 270 }, function* (a, m) {
+    yield* a.delay(500);
+    m.setAutoClaw(true);
+    m.liftOnGrab(m.Goal.alliance, 2);
+    yield* a.delay(300);
+    m.setAutoClaw(false);
+    yield* a.delay(1200);
+    st = m.status();
+    carried = m.countScore();
+  }, { preload: false });
+  assert.equal(st.clawClosed, false, 'never shut');
+  assert.equal(st.level, 2, 'lifted to the grab\'s level');
+  assert.ok(st.liftDeg > 100, `up off the floor: ${st.liftDeg}`);
+  assert.equal(carried, false);
+});

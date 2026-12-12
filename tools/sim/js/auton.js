@@ -150,6 +150,71 @@
       }
     }
 
+    // auton.cpp's fromRobot(): the sections from the robot's pose, or null to keep them as planned
+    function fromRobot(sections, maxIn) {
+      if (!sections.length || !sections[0].waypoints.length) return null;
+      const first = sections[0].waypoints[0];
+      const next = sections[0].waypoints.length > 1 ? sections[0].waypoints[1]
+        : sections.length > 1 && sections[1].waypoints.length ? sections[1].waypoints[0] : null;
+      if (!next || !Number.isFinite(first.headingDeg)) return null;
+      const at = odometry.getPose();
+      const dx = at.xIn - first.xIn;
+      const dy = at.yIn - first.yIn;
+      const offIn = Math.hypot(dx, dy);
+      const legX = next.xIn - first.xIn;
+      const legY = next.yIn - first.yIn;
+      const legIn = Math.hypot(legX, legY);
+      const alongIn = legIn > 0 ? (dx * legX + dy * legY) / legIn : 0;
+      const turnedDeg = Math.abs(L.wrapDegrees180(at.headingDeg - first.headingDeg));
+      if (offIn < 0.1 || offIn > maxIn || alongIn > 0.5 * legIn || turnedDeg > 30) return null;
+      const all = sections.flatMap((s) => s.waypoints);
+      // auton.cpp's: a straight leg stays straight, from the robot to its last point
+      const last = all[all.length - 1];
+      const cx = last.xIn - first.xIn;
+      const cy = last.yIn - first.yIn;
+      const chordIn = Math.hypot(cx, cy);
+      const chordDeg = (Math.atan2(cx, cy) * 180) / Math.PI;
+      const offLine = (h) => { const d = Math.abs(h - chordDeg) % 180; return Math.min(d, 180 - d); };
+      // ... and one way along it: a run-in that backs out the way it came in isn't (SL000286)
+      let lastT = 0;
+      const straight = chordIn > 1 && all.every((w) => {
+        const t = ((w.xIn - first.xIn) * cx + (w.yIn - first.yIn) * cy) / (chordIn * chordIn);
+        const ok = Math.abs(((w.xIn - first.xIn) * cy - (w.yIn - first.yIn) * cx) / chordIn) <= 0.5 &&
+          !(Number.isFinite(w.headingDeg) && offLine(w.headingDeg) > 3) && t >= lastT - 1e-6 && t <= 1 + 1e-6;
+        lastT = t;
+        return ok;
+      });
+      const nx = last.xIn - at.xIn;
+      const ny = last.yIn - at.yIn;
+      if (straight && Math.hypot(nx, ny) > 1) {
+        const newDeg = (Math.atan2(nx, ny) * 180) / Math.PI;
+        const moved = sections.map((s) => Object.assign({}, s, { waypoints: s.waypoints.map((w) => {
+          const t = ((w.xIn - first.xIn) * cx + (w.yIn - first.yIn) * cy) / (chordIn * chordIn);
+          const out = Object.assign({}, w, { xIn: at.xIn + nx * t, yIn: at.yIn + ny * t });
+          if (Number.isFinite(w.headingDeg)) {
+            const d = Math.abs(L.wrapDegrees180(w.headingDeg - chordDeg));
+            out.headingDeg = d > 90 ? newDeg + 180 : newDeg;
+          }
+          return out;
+        }) }));
+        moved[0].waypoints[0] = { xIn: at.xIn, yIn: at.yIn, headingDeg: at.headingDeg };
+        return moved;
+      }
+      // auton.cpp's: the offset fades out along the leg's points, none at its end
+      let totalIn = 0;
+      all.reduce((p, w) => { totalIn += Math.hypot(w.xIn - p.xIn, w.yIn - p.yIn); return w; }, first);
+      let runIn = 0;
+      let p = first;
+      const moved = sections.map((s) => Object.assign({}, s, { waypoints: s.waypoints.map((w) => {
+        runIn += Math.hypot(w.xIn - p.xIn, w.yIn - p.yIn);
+        p = w;
+        const keep = totalIn > 0 ? Math.max(0, 1 - runIn / totalIn) : 0;
+        return Object.assign({}, w, { xIn: w.xIn + dx * keep, yIn: w.yIn + dy * keep });
+      }) }));
+      moved[0].waypoints[0] = { xIn: at.xIn, yIn: at.yIn, headingDeg: at.headingDeg };
+      return moved;
+    }
+
     function planFor(sections) {
       const models = dt.axisModels;
       const known = plans.get(sections);
@@ -269,7 +334,10 @@
       /** On a tank, the tank's plan (generateTankTrajectory()) and follower (RAMSETE or LTV). */
       *followTrajectory(sections, config = {}) {
         yield* begin();
-        const result = planFor(sections);
+        // auton.cpp's startFromRobotIn: planned again from the robot's pose when it's near the first point
+        const moved = config.startFromRobotIn > 0 ? fromRobot(sections, config.startFromRobotIn) : null;
+        const fresh = moved && (dt.isTank ? T.generateTankTrajectory(moved, dt.axisModels) : T.generateTrajectory(moved, dt.axisModels));
+        const result = fresh && fresh.ok ? fresh : planFor(sections);
         if (!result.ok) return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
         planMotion = dt.trajectoryProgress().motion + 1;
         plan = result;

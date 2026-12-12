@@ -456,3 +456,68 @@ test('on a tank, followTrajectory() drives out and backs home, and waitUntilWayp
   // backed up the whole way home: still facing out
   assert.ok(headingOff(t.headingDeg, 0) < 3, `ended facing ${t.headingDeg.toFixed(1)}`);
 });
+
+test('startFromRobotIn: a leg starting 2in beside the robot is planned from the robot', () => {
+  // the robot stands 2in to the right of the leg's first point (as after a chained back-up)
+  const chain = [{ waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -10, headingDeg: 0 }] }];
+  const drive = (config) => {
+    let worstHeading = 0;
+    let firstX = null;
+    const sim = run(START, function* (a, s) {
+      s.robot.drivetrain.setTrajectoryObserver({ onTrajectoryStart(t) { if (firstX === null) firstX = t.samples[0].xIn; },
+        onTrackingTick() {} });
+      a.setPose(2, -40, 0);
+      yield* a.followTrajectory(chain, config);
+    }, { during: (s) => { worstHeading = Math.max(worstHeading, headingOff(s.world.truth.headingDeg, 0)); } });
+    return { worstHeading, firstX, end: sim.world.truth };
+  };
+  const planned = drive({});
+  const fromRobot = drive({ startFromRobotIn: 6 });
+  assert.ok(Math.abs(fromRobot.firstX - 2) < 0.05, `starts under the robot: x ${fromRobot.firstX}`);
+  // straight from the robot to the point (3.8 deg off the old line), not swinging back onto it
+  assert.ok(fromRobot.worstHeading < 4.5 && planned.worstHeading > 0,
+    `heading within the robot-to-point line: ${fromRobot.worstHeading.toFixed(1)} deg`);
+  assert.ok(Math.hypot(fromRobot.end.xIn, fromRobot.end.yIn + 10) < 1.5, 'ends on the leg\'s last point');
+  // too far off: kept as planned
+  const far = drive({ startFromRobotIn: 1 });
+  assert.ok(Math.abs(far.firstX) < 0.05, 'kept as planned past the cap');
+});
+
+test('startFromRobotIn: a straight leg stays straight from the robot, no swing back at its end (SL000283)', () => {
+  // 2.5in beside a straight 30in leg, facing along it: the plan runs robot -> last point
+  const leg = [{ waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -25 }, { xIn: 0, yIn: -10, headingDeg: 0 }] }];
+  let samples = null;
+  run(START, function* (a, s) {
+    s.robot.drivetrain.setTrajectoryObserver({ onTrajectoryStart(t) { if (!samples) samples = t.samples; }, onTrackingTick() {} });
+    a.setPose(2.5, -40, 0);
+    yield* a.followTrajectory(leg, { startFromRobotIn: 6 });
+  });
+  const chordDeg = (Math.atan2(-2.5, 30) * 180) / Math.PI;
+  const endDeg = samples[samples.length - 1].headingDeg;
+  assert.ok(headingOff(endDeg, chordDeg) < 0.5, `ends along robot -> point: ${endDeg.toFixed(2)} vs ${chordDeg.toFixed(2)}`);
+  // from the robot's heading onto the line, then on it: its second half straight, no bend back
+  const late = samples.filter((p) => p.yIn > -25);
+  assert.ok(late.every((p) => headingOff(p.headingDeg, chordDeg) < 1),
+    `straight: worst ${Math.max(...late.map((p) => headingOff(p.headingDeg, chordDeg))).toFixed(2)} deg off`);
+});
+
+test('startFromRobotIn: a run-in that backs out the way it came isn\'t taken as straight (SL000286)', () => {
+  // in to y -10 and back out to y -30 on one line, the robot 2in beside its start: the plan still
+  // goes in to the far end first (not straight at the back-out's end, behind the robot)
+  const leg = [
+    { waypoints: [{ xIn: 0, yIn: -40, headingDeg: 0 }, { xIn: 0, yIn: -10, headingDeg: 0 }], stopAtEnd: true, direction: 'forward' },
+    { waypoints: [{ xIn: 0, yIn: -30, headingDeg: 0 }], direction: 'reverse' },
+  ];
+  let samples = null;
+  run(START, function* (a, s) {
+    s.robot.drivetrain.setTrajectoryObserver({ onTrajectoryStart(t) { if (!samples) samples = t.samples; }, onTrackingTick() {} });
+    a.setPose(2, -40, 0);
+    yield* a.followTrajectory(leg, { startFromRobotIn: 6 });
+  });
+  const furthest = Math.max(...samples.map((p) => p.yIn));
+  assert.ok(furthest > -11, `goes in to the far end: y ${furthest.toFixed(2)}`);
+  // on the way in (the back-out's samples report their travel, 180)
+  const inward = samples.slice(0, samples.findIndex((p) => p.yIn === furthest) + 1);
+  const worst = Math.max(...inward.map((p) => headingOff(p.headingDeg, 0)));
+  assert.ok(worst < 10, `heads in, no swing: worst ${worst.toFixed(1)} deg`);
+});

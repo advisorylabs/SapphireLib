@@ -98,7 +98,9 @@ constexpr std::int32_t kPieceDetectMm = 125;
 // latency (15ms) and piston (60ms). TODO: measure kGrabMm, then tune
 // kClawLeadMs at speed.
 constexpr std::int32_t kGrabMm = 27;
-constexpr double kClawLeadMs = 125.0;
+// 125 -> 110 (user, 2026-12-11: grabbing early; SL000269's first stack shut
+// at 103mm doing 39in/s, still short of it)
+constexpr double kClawLeadMs = 110.0;
 // Never fires on a reading further out than this, however fast the robot
 // goes, so driving at a wall or a goal with the claw open doesn't close it
 // half a field away. 250mm covers kGrabMm plus the lead at full speed.
@@ -129,6 +131,25 @@ constexpr std::int32_t kMaxGrabMm = 2000;
 // wheel's sign being right (config.hpp: driving forward must raise it), as
 // odometry does: backwards, the lift waits for the robot to drive forward.
 constexpr double kScoreBackOffIn = 3.0;
+// An autonomous grab's check (countScore()): once the robot has driven this far
+// from the furthest it got after the grab, either way (vertical tracking wheel),
+// the claw sensor says whether the Pin came with it: pulled out of a loader, or
+// carried off the floor (user 2026-12-11). 6 as liftOnGrab()'s loader clearIn.
+constexpr double kGrabCheckIn = 6.0;
+// setAutoClaw()'s mode gives up on a grab that never came: once the robot has
+// driven kAutoClawMissForwardIn forward since it turned on, then backed
+// kAutoClawMissBackIn off the furthest it got (vertical tracking wheel), the
+// trip in is over. Left on, it shut on the goal's own stack on the way to
+// score (SL000242's L6, after a loader trip that never fired). The forward
+// part keeps a mode turned on before the robot backs up to a Pin on.
+constexpr double kAutoClawMissForwardIn = 3.0;
+constexpr double kAutoClawMissBackIn = 3.0;
+// setAutoClaw() turned on this far (vertical tracking wheel, net) from where
+// the claw last opened arms at once even with a Pin in view: the one it let
+// go of is behind it, so what it sees is the next. SL000249's L6 loader trip
+// turned on with the loader's Pin already at 102mm (under kPieceDetectMm),
+// never saw the claw empty, and stood 250ms with the Pin at 18-22mm unarmed.
+constexpr double kAutoClawArmTravelIn = 6.0;
 // A score dips this many motor degrees further than halfway to the level
 // below, on every goal and level, but never past the level below itself.
 constexpr double kScoreExtraDipDeg = 60.0;
@@ -402,6 +423,8 @@ struct State {
     // When the claw last opened, for setAutoClaw() turning on long after (see
     // there). 0 until it has.
     std::uint32_t clawOpenedMs = 0;
+    // The vertical tracking wheel there, for kAutoClawArmTravelIn.
+    double clawOpenedWheelIn = 0.0;
     // The claw piston has been closed for kGrabLiftDelayMs, as of this tick's
     // start: until then, a grab at the bottom leaves the lift down.
     bool clawGripping = false;
@@ -515,6 +538,10 @@ struct AutonClaw {
     // kGrabLiftDelayMs after the grab, as driver control's grab does
     // (liftOffFloor()).
     bool liftPending = false;
+    // The vertical tracking wheel as it turned on, and the furthest forward
+    // since, for kAutoClawMissForwardIn / kAutoClawMissBackIn.
+    std::optional<double> onWheelIn;
+    std::optional<double> maxWheelIn;
 };
 
 AutonClaw autonClaw;
@@ -529,6 +556,7 @@ AutonClaw autonClaw;
 struct GrabLift {
     std::optional<Goal> goal; // none: nothing waiting
     int level = 0;
+    std::optional<double> deg; // liftOnGrabDeg(): this height instead of the level
     double clearIn = 0.0;
     std::uint8_t startStatus = 0;
     std::optional<std::uint32_t> grabMs;
@@ -541,10 +569,79 @@ struct GrabLift {
 
 GrabLift grabLift;
 
+// liftOnGrabDeg()'s height, in motor degrees, while the ladder stands on the
+// level above it (NaN: none): the score's dip and driver control's target come
+// from it. Any other level, and driver control, clear it.
+std::atomic<double> customLiftDeg{std::numeric_limits<double>::quiet_NaN()};
+
+// The latest autonomous grab's check (kGrabCheckIn), for countScore(). With
+// autonClawMutex() held.
+struct GrabCheck {
+    bool pending = false;     // a grab, not driven kGrabCheckIn from yet
+    std::optional<bool> held; // what the check found
+    std::optional<double> minWheelIn;
+    std::optional<double> maxWheelIn;
+    // past kGrabCheckIn with a Pin seen: since when it's been seen, until
+    // kGrabHeldMs says held (or a reading without it, empty)
+    std::optional<std::uint32_t> seenSinceMs;
+};
+
+GrabCheck grabCheck;
+
+// How long the Pin has to stay in the claw's sensor past kGrabCheckIn for the
+// grab to count as held. SL000269's first stack: the claw shut short of it, the
+// robot drove on into it, and the check caught it at 92mm the moment it was
+// knocked past (177, then 1640mm next); a held Pin reads steady (54-65mm).
+constexpr std::uint32_t kGrabHeldMs = 150;
+
+// Empty scores (countScore()) on levelDropGoal since a level of 1 was asked of
+// it: setLiftLevel() and liftOnGrab() levels above L1 on it come down this
+// many, never below L1. A score with nothing in the claw adds nothing to the
+// stack, so the next one goes where it would have. With autonClawMutex() held.
+int levelDrop = 0;
+std::optional<Goal> levelDropGoal;
+
+/// A level asked of `goal`: its first (L1), or another goal, starts the count
+/// again.
+void noteLevelAsked(Goal goal, int level) {
+    if (level != 1 && levelDropGoal == goal) return;
+    levelDrop = 0;
+    levelDropGoal = goal;
+}
+
+/// `level` less levelDrop, for a level above L1.
+int droppedLevel(int level) {
+    if (level <= 1 || levelDrop == 0) return level;
+    const int dropped = std::max(1, level - levelDrop);
+    sapphirelib::telemetry::event("macro", "level_drop,asked=%d,level=%d", level, dropped);
+    return dropped;
+}
+
 void cancelGrabLift(const char* why) {
     if (!grabLift.goal) return;
     grabLift = {};
     sapphirelib::telemetry::event("macro", "lift_on_grab,cancel,%s", why);
+}
+
+void applyLiftLevel(Goal goal, int level);
+void applyLiftDeg(Goal goal, double deg);
+
+/// A missed grab (autoClaw never shut, or the check found it empty): liftOnGrab()'s lift goes up
+/// anyway with the claw open, so what got under the claw is cleared out (user 2026-12-12). The
+/// score then counts empty (countScore(): the claw open), so the goal's next level isn't added.
+/// With autonClawMutex() held.
+void liftOpenOnMiss(const char* why) {
+    if (!grabLift.goal || grabLift.lowering) return;
+    const Goal goal = *grabLift.goal;
+    const std::optional<double> deg = grabLift.deg;
+    const int level = droppedLevel(grabLift.level);
+    grabLift = {};
+    sapphirelib::telemetry::event("macro", "lift_on_grab,lift_open,%s", why);
+    if (deg) {
+        applyLiftDeg(goal, *deg);
+    } else {
+        applyLiftLevel(goal, level);
+    }
 }
 
 // Built on first use, at runtime, like every PROS object here that needs the
@@ -649,6 +746,12 @@ bool switchPressed() { return bottomSwitch.get_value() == 1; }
 /// but no lower than that level. At the bottom, the bottom.
 double scoreDipDeg() {
     const int level = ladder.level();
+    // a custom height dips as a level there would: toward the level below it
+    const double custom = customLiftDeg.load();
+    if (std::isfinite(custom) && level > kBottomLevel) {
+        const double below = ladder.levelPosition(level - 1);
+        return std::max((custom + below) / 2.0 - kScoreExtraDipDeg, below);
+    }
     return std::max(ladder.midpointBelow(level) - kScoreExtraDipDeg,
                     ladder.levelPosition(level - 1));
 }
@@ -662,6 +765,8 @@ double liftTargetDeg() {
         return state.clawGripping ? kBottomClosedLiftDeg : ladder.levelPosition(kBottomLevel);
     }
     if (sequence.running(kScore)) return scoreDipDeg();
+    const double custom = customLiftDeg.load();
+    if (std::isfinite(custom)) return custom;
     return ladder.levelPosition();
 }
 
@@ -777,9 +882,51 @@ void liftOffFloor() {
     sapphirelib::telemetry::event("macro", "grab_lift,auton");
 }
 
+/// A "mech" row: the claw, the claw sensor (PROS_ERR unplugged, logged as a
+/// gap), the lift's level and goal, the score step (-1 none), the bottom
+/// switch and the approach speed. From update() and setAutoClaw()'s task.
+void logMech(std::int32_t pieceMm, const ClawAim& aim, bool atBottom, double phase) {
+    if (mechLog == nullptr) return;
+    mechLog->record({claw.extended() ? 1.0 : 0.0,
+                     pieceMm == PROS_ERR ? std::numeric_limits<double>::quiet_NaN()
+                                         : static_cast<double>(pieceMm),
+                     static_cast<double>(ladder.level()), static_cast<double>(ladder.tableIndex()),
+                     phase, atBottom ? 1.0 : 0.0, inPerS(aim.approachMmPerMs)});
+}
+
+/// With setAutoClaw()'s mode on and no grab yet: true, the mode ended and any
+/// liftOnGrab() dropped, once the robot has driven in and backed out again
+/// (kAutoClawMissForwardIn, kAutoClawMissBackIn). With autonClawMutex() held.
+bool missedGrab() {
+    const double wheelIn = verticalWheel().getDistanceIn();
+    if (!autonClaw.onWheelIn) autonClaw.onWheelIn = wheelIn;
+    autonClaw.maxWheelIn = std::max(autonClaw.maxWheelIn.value_or(wheelIn), wheelIn);
+    const double inIn = *autonClaw.maxWheelIn - *autonClaw.onWheelIn;
+    const double backIn = *autonClaw.maxWheelIn - wheelIn;
+    if (inIn < kAutoClawMissForwardIn || backIn < kAutoClawMissBackIn) return false;
+    sapphirelib::telemetry::event("macro", "auto_claw_missed,in_in=%.1f,back_in=%.1f", inIn,
+                                  backIn);
+    endAutonClaw("missed");
+    liftOpenOnMiss("missed");
+    return true;
+}
+
 /// One look at the claw for setAutoClaw()'s mode, from its task, with
 /// autonClawMutex() held: autoClaw's arming and grab as update() does them,
 /// the pin lifted off the floor, then the mode's end.
+/// setAutoClaw()'s grab: the claw shut, liftOnGrab()'s wait and the grab's
+/// check started, the lift off the floor and the mode off to come (the task).
+/// With autonClawMutex() held.
+void closeOnPin(std::uint32_t now) {
+    state.clawClosed = true;
+    claw.set(true, now);
+    autonClaw.grabMs = now;
+    autonClaw.liftPending = true;
+    if (grabLift.goal) grabLift.grabMs = now;
+    grabCheck = {};
+    grabCheck.pending = true;
+}
+
 void autonClawStep(std::uint32_t now) {
     if (!autonClaw.on) return;
     if (sapphirelib::motion::competitionModeChanged(autonClaw.startStatus,
@@ -794,12 +941,12 @@ void autonClawStep(std::uint32_t now) {
     // A routine that said where to grab (setAutoClaw(true, mm)) gets just
     // that: a fixed reading, as it was tuned with. Otherwise the lead.
     if (autonClaw.grabMm) aim.fires = pieceMm <= *autonClaw.grabMm;
+    // update() logs "mech" in driver control only: here what autoClaw saw in
+    // autonomous, every look while it's on (SL000242's miss had none)
+    logMech(pieceMm, aim, switchPressed(), -1.0);
+    if (!autonClaw.grabMs && missedGrab()) return;
     if (!autonClaw.grabMs && grabReady(aim)) {
-        state.clawClosed = true;
-        claw.set(true, now);
-        autonClaw.grabMs = now;
-        autonClaw.liftPending = true;
-        if (grabLift.goal) grabLift.grabMs = now;
+        closeOnPin(now);
         noteGrab(aim, autonClaw.grabMm);
     }
     // the jaws shut on the pin before it leaves the floor, then up off it
@@ -812,8 +959,6 @@ void autonClawStep(std::uint32_t now) {
         endAutonClaw("grabbed");
     }
 }
-
-void applyLiftLevel(Goal goal, int level);
 
 /// liftOnGrab()'s lift, from setAutoClaw()'s task every 10ms, after
 /// autonClawStep(), with autonClawMutex() held: once the jaws are shut, up to
@@ -841,12 +986,58 @@ void grabLiftStep(std::uint32_t now) {
         return;
     }
     const Goal goal = *grabLift.goal;
-    const int level = grabLift.level;
+    const std::optional<double> deg = grabLift.deg;
+    // lowerAfterBackOff()'s bottom isn't a level asked for
+    const int level = grabLift.lowering ? grabLift.level : droppedLevel(grabLift.level);
     sapphirelib::telemetry::event(
         "macro", "lift_on_grab,lift,ms=%u",
         static_cast<unsigned>(sapphirelib::elapsedMs(*grabLift.grabMs, now)));
     grabLift = {};
-    applyLiftLevel(goal, level);
+    if (deg) {
+        applyLiftDeg(goal, *deg);
+    } else {
+        applyLiftLevel(goal, level);
+    }
+}
+
+/// The grab's check, from setAutoClaw()'s task every 10ms, with
+/// autonClawMutex() held: once the robot has driven kGrabCheckIn from where it
+/// grabbed, whether the claw still has the Pin.
+void grabCheckStep() {
+    if (!grabCheck.pending) return;
+    const double wheelIn = verticalWheel().getDistanceIn();
+    grabCheck.minWheelIn = std::min(grabCheck.minWheelIn.value_or(wheelIn), wheelIn);
+    grabCheck.maxWheelIn = std::max(grabCheck.maxWheelIn.value_or(wheelIn), wheelIn);
+    if (!(*grabCheck.maxWheelIn - wheelIn >= kGrabCheckIn ||
+          wheelIn - *grabCheck.minWheelIn >= kGrabCheckIn)) {
+        return;
+    }
+    const std::int32_t mm = clawSensor.get_distance();
+    const std::uint32_t nowMs = sapphirelib::millis();
+    const bool seen = state.clawClosed && pieceInClaw(mm);
+    if (seen && !grabCheck.seenSinceMs) grabCheck.seenSinceMs = nowMs;
+    // seen, but not for long enough yet: look again next time
+    if (seen && sapphirelib::elapsedMs(*grabCheck.seenSinceMs, nowMs) < kGrabHeldMs) return;
+    grabCheck.pending = false;
+    grabCheck.held = seen;
+    sapphirelib::telemetry::event("macro", "grab_check,held=%d,mm=%d", *grabCheck.held ? 1 : 0,
+                                  static_cast<int>(mm));
+    // Empty: the claw open again, so a shut claw raised on nothing doesn't
+    // knock over the goal's stack on the score (user), and the lift up as the
+    // grab's would have gone (liftOpenOnMiss()). The score then counts empty.
+    if (!*grabCheck.held && state.clawClosed) {
+        const std::uint32_t now = sapphirelib::millis();
+        endAutonClaw("empty");
+        liftOpenOnMiss("empty");
+        autonClaw.grabMs.reset();
+        autonClaw.liftPending = false;
+        state.autoClawArmed = false;
+        state.clawOpenedMs = now;
+        state.clawOpenedWheelIn = wheelIn;
+        state.clawClosed = false;
+        claw.set(false, now);
+        sapphirelib::telemetry::event("macro", "claw,closed=0,empty_grab");
+    }
 }
 
 /// R2's score remembers the level above the one it scores at, for L1's next
@@ -1041,6 +1232,7 @@ void update(Controller& controller) {
         endAutonClaw("driver");
         cancelGrabLift("driver");
     }
+    customLiftDeg.store(std::numeric_limits<double>::quiet_NaN());
     // After autonomous, a disable, or a blocking routine run from opcontrol:
     // drop a half-finished score (its timing is stale) and start the lift
     // loop fresh. The controller already forgot what its screen showed, so
@@ -1198,6 +1390,7 @@ void update(Controller& controller) {
     if (wasClosed && !state.clawClosed) {
         state.autoClawArmed = clawLoaded.falseFor(kAutoClawClearMs, now);
         state.clawOpenedMs = now;
+        state.clawOpenedWheelIn = verticalWheel().getDistanceIn();
         // A grab let go of before clawSpeed ended leaves it on.
         state.clawSpeedGrabMs.reset();
     }
@@ -1247,18 +1440,10 @@ void update(Controller& controller) {
     // which hide it.
     if (!state.debug) updateLiftGauge(levelDegBefore, l2SteppedDown);
 
-    if (mechLog != nullptr) {
-        // What every mechanism was told this tick, for the analyzer's replay
-        // (the lift's own rows are in "lift"/"lift.act"). get_distance()
-        // reads PROS_ERR unplugged, which is logged as a gap.
-        const std::optional<Phase> phase = sequence.current();
-        mechLog->record({claw.extended() ? 1.0 : 0.0,
-                         pieceMm == PROS_ERR ? std::numeric_limits<double>::quiet_NaN()
-                                             : static_cast<double>(pieceMm),
-                         static_cast<double>(ladder.level()), static_cast<double>(ladder.tableIndex()),
-                         phase ? static_cast<double>(*phase) : -1.0, atBottom ? 1.0 : 0.0,
-                         inPerS(aim.approachMmPerMs)});
-    }
+    // What every mechanism was told this tick, for the analyzer's replay (the
+    // lift's own rows are in "lift"/"lift.act").
+    const std::optional<Phase> phase = sequence.current();
+    logMech(pieceMm, aim, atBottom, phase ? static_cast<double>(*phase) : -1.0);
 }
 
 void stop() {
@@ -1318,6 +1503,7 @@ void setClawClosed(bool closed) {
     if (state.clawClosed && !closed) {
         state.autoClawArmed = false;
         state.clawOpenedMs = now;
+        state.clawOpenedWheelIn = verticalWheel().getDistanceIn();
         clawLoaded.set(pieceInClaw(clawSensor.get_distance()), now);
         // A grab let go of before setAutoClaw()'s delay leaves it on.
         autonClaw.grabMs.reset();
@@ -1345,6 +1531,13 @@ void resendPistons() {
 
 void grabPreload() {
     setClawClosed(true);
+    {
+        // a new routine: no grab to check, no empty scores
+        std::lock_guard<pros::Mutex> lock(autonClawMutex());
+        grabCheck = {};
+        levelDrop = 0;
+        levelDropGoal.reset();
+    }
     // As driver control's grab does: the jaws shut on the pin before it
     // leaves the floor, then up to where driver control holds it too.
     if (ladder.level() != kBottomLevel) return;
@@ -1368,6 +1561,7 @@ void startAutonClawTask() {
                     const std::uint32_t now = sapphirelib::millis();
                     autonClawStep(now);
                     grabLiftStep(now);
+                    grabCheckStep();
                 }
                 pros::Task::delay_until(&wake, kAutonClawPollMs);
             }
@@ -1380,7 +1574,10 @@ void startAutonClawTask() {
 void setAutoClaw(bool on, std::optional<std::int32_t> grabMm) {
     std::lock_guard<pros::Mutex> lock(autonClawMutex());
     if (!on) {
+        // turned off without a grab: a miss, its lift up with the claw open
+        const bool missed = autonClaw.on && !grabLift.grabMs;
         endAutonClaw("off");
+        if (missed) liftOpenOnMiss("off");
         return;
     }
     // Ahead of the return below, so a call while it's already on moves where
@@ -1396,17 +1593,22 @@ void setAutoClaw(bool on, std::optional<std::int32_t> grabMm) {
     if (autonClaw.on) return;
     autonClaw.on = true;
     autonClaw.grabMs.reset();
+    autonClaw.onWheelIn.reset();
+    autonClaw.maxWheelIn.reset();
     // Armed at once if the claw opened kAutoClawClearMs or more ago and reads
     // empty now: nothing watched the sensor while the mode was off, so
     // otherwise it would only arm kAutoClawClearMs from here, and a routine
     // that turns it on late in a run onto a Pin (autons.cpp's ontoPin(), the
     // last third) could reach the Pin first. Whatever the claw let go of that
-    // long ago has been driven away from.
+    // long ago has been driven away from. Driven kAutoClawArmTravelIn from
+    // there, it arms with a Pin in view too: that's the next one.
     {
         const std::uint32_t now = sapphirelib::millis();
         const bool loaded = pieceInClaw(readClawSensor(now));
         clawLoaded.set(loaded, now);
-        if (!state.clawClosed && !loaded &&
+        const bool away = std::fabs(verticalWheel().getDistanceIn() - state.clawOpenedWheelIn) >=
+                          kAutoClawArmTravelIn;
+        if (!state.clawClosed && (!loaded || away) &&
             sapphirelib::elapsedMs(state.clawOpenedMs, now) >= kAutoClawClearMs) {
             state.autoClawArmed = true;
         }
@@ -1437,6 +1639,7 @@ void lowerAfterBackOff() {
 
 void liftOnGrab(Goal goal, int level, double clearIn) {
     std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    noteLevelAsked(goal, level);
     grabLift = {};
     grabLift.goal = goal;
     grabLift.level = level;
@@ -1447,15 +1650,75 @@ void liftOnGrab(Goal goal, int level, double clearIn) {
                                   static_cast<int>(goal), level, grabLift.clearIn);
 }
 
+void liftOnGrabDeg(Goal goal, double deg, double clearIn) {
+    if (!std::isfinite(deg)) return;
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    grabLift = {};
+    grabLift.goal = goal;
+    grabLift.deg = deg;
+    grabLift.clearIn = std::max(0.0, clearIn);
+    grabLift.startStatus = pros::competition::get_status();
+    startAutonClawTask();
+    sapphirelib::telemetry::event("macro", "lift_on_grab,mode=%d,deg=%.0f,clear_in=%.1f",
+                                  static_cast<int>(goal), deg, grabLift.clearIn);
+}
+
 void setLiftLevel(Goal goal, int level) {
     std::lock_guard<pros::Mutex> lock(autonClawMutex());
     cancelGrabLift("lift");
-    applyLiftLevel(goal, level);
+    noteLevelAsked(goal, level);
+    applyLiftLevel(goal, droppedLevel(level));
 }
+
+bool grabNow() {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    if (state.clawClosed) return false;
+    const std::uint32_t now = sapphirelib::millis();
+    // as setAutoClaw(true) had: its task lifts the Pin off the floor and ends it
+    if (!autonClaw.on) {
+        autonClaw.on = true;
+        autonClaw.startStatus = pros::competition::get_status();
+        autonClaw.grabMm.reset();
+        autonClaw.onWheelIn.reset();
+        autonClaw.maxWheelIn.reset();
+    }
+    closeOnPin(now);
+    startAutonClawTask();
+    const std::int32_t mm = clawSensor.get_distance();
+    sapphirelib::telemetry::event("macro", "auto_claw,forced,piece_mm=%d", static_cast<int>(mm));
+    return true;
+}
+
+bool countScore() {
+    std::lock_guard<pros::Mutex> lock(autonClawMutex());
+    bool carried = true;
+    const char* by = "unchecked"; // the preload, or a grab by the routine's own claw
+    if (!state.clawClosed) {
+        carried = false;
+        by = "open";
+    } else if (grabCheck.held) {
+        carried = *grabCheck.held;
+        by = "check";
+    } else if (grabCheck.pending) {
+        // never driven kGrabCheckIn from the grab: the sensor now
+        carried = pieceInClaw(clawSensor.get_distance());
+        by = "sensor";
+    }
+    grabCheck = {};
+    // on the goal the lift is set for
+    noteLevelAsked(static_cast<Goal>(ladder.tableIndex()), -1);
+    if (!carried) ++levelDrop;
+    sapphirelib::telemetry::event("macro", "score_check,carried=%d,by=%s,level_drop=%d",
+                                  carried ? 1 : 0, by, levelDrop);
+    return carried;
+}
+
+int liftLevel() { return ladder.levelNumber(); }
 
 namespace {
 
 void applyLiftLevel(Goal goal, int level) {
+    customLiftDeg.store(std::numeric_limits<double>::quiet_NaN());
     const double levelDegBefore = ladder.levelPosition();
     const auto table = static_cast<std::size_t>(goal);
     if (table != ladder.tableIndex()) {
@@ -1478,6 +1741,25 @@ void applyLiftLevel(Goal goal, int level) {
                                   ladder.level());
 }
 
+/// liftOnGrabDeg()'s lift: the ladder on the goal's first level at or above
+/// `deg` (the top past it), so the score settles and dips as for a level, and
+/// the lift to `deg`.
+void applyLiftDeg(Goal goal, double deg) {
+    const auto table = static_cast<std::size_t>(goal);
+    if (table != ladder.tableIndex()) {
+        ladder.selectTable(table);
+        forgetNextLevel();
+    }
+    const int top = ladder.maxLevel();
+    int level = 1;
+    while (level < top && ladder.levelPosition(level) < deg) ++level;
+    applyLiftLevel(goal, ladder.levelNumber(level));
+    customLiftDeg.store(deg);
+    sendLift(deg);
+    sapphirelib::telemetry::event("macro", "lift_deg,deg=%.0f,level=%d", deg,
+                                  ladder.levelNumber());
+}
+
 } // namespace
 
 void setLiftDeg(double deg) {
@@ -1490,6 +1772,8 @@ void setLiftDeg(double deg) {
 double liftLevelDeg() { return ladder.levelPosition(); }
 
 double liftScoreDeg() { return scoreDipDeg(); }
+
+double liftPositionDeg() { return lift.position(); }
 
 bool waitForLift(std::uint32_t timeoutMs) {
     const std::uint32_t startMs = pros::millis();

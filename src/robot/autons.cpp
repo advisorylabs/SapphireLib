@@ -26,6 +26,7 @@
 #include "pros/rtos.hpp"
 #include "robot/autons.hpp"
 #include "robot/config.hpp"
+#include "robot/devices.hpp"
 #include "robot/half_turn.hpp"
 #include "robot/macros.hpp"
 #include "sapphirelib/auton/auton.hpp"
@@ -386,13 +387,47 @@ bool ontoGoal(double goalXIn, double goalYIn) {
     return true;
 }
 
+// A score above L3 lets the tall lift stop swinging from the drive in first: kTallSettleMs from
+// the robot stopping (user 2026-12-11), waitForLift()'s wait counting towards it.
+constexpr int kTallSettleAboveLevel = 3;
+constexpr std::uint32_t kTallSettleMs = 350;
+
 // R2's score from a routine: up at the level, the dip, let go as R2 does (kScoreReleaseMs), and
 // down to the bottom once the robot has backed 3in off: the routines' setLiftLevel(0) at the end
-// of the back-up came 0.9-1.1s after the claw opened (SL000227)
-void scoreOnGoal() {
+// of the back-up came 0.9-1.1s after the claw opened (SL000227). Whether it carried a Pin (the
+// grab's check) sets the goal's later levels: macros::countScore().
+// scoreOnGoal(extraDipDeg): the claw opens once the lift is this close to the deeper dip
+constexpr double kDipReachDeg = 5.0;
+// ... or this long after it set off for it
+constexpr std::uint32_t kDipWaitMs = 1000;
+
+// extraDipDeg: dip this much further than the level's own dip (not below the bottom), and keep the
+// claw shut until the lift gets there (kDipReachDeg), for a stack that has to go all the way down
+// (user: goal 2's first score, 2026-12-11). 0 dips and lets go as R2 does. release false: dips
+// all the way and keeps hold, the claw shut (a routine's last score, user 2026-12-11).
+void scoreOnGoal(double extraDipDeg = 0.0, bool release = true) {
+    const std::uint32_t arrivedMs = pros::millis();
     macros::waitForLift(1500);
-    macros::setLiftDeg(macros::liftScoreDeg());
-    macros::waitForLift(kScoreReleaseMs);
+    if (macros::liftLevel() > kTallSettleAboveLevel) {
+        const std::uint32_t waitedMs = pros::millis() - arrivedMs;
+        if (waitedMs < kTallSettleMs) pros::delay(kTallSettleMs - waitedMs);
+    }
+    macros::countScore();
+    const double dipDeg = std::max(macros::liftScoreDeg() - extraDipDeg, 0.0);
+    macros::setLiftDeg(dipDeg);
+    if (extraDipDeg > 0.0 || !release) {
+        const std::uint32_t dipMs = pros::millis();
+        while (macros::liftPositionDeg() > dipDeg + kDipReachDeg &&
+               pros::millis() - dipMs < kDipWaitMs) {
+            pros::delay(10);
+        }
+        sapphirelib::telemetry::event("auton", "score_dip,target=%.0f,at=%.0f,ms=%u", dipDeg,
+                                      macros::liftPositionDeg(),
+                                      static_cast<unsigned>(pros::millis() - dipMs));
+    } else {
+        macros::waitForLift(kScoreReleaseMs);
+    }
+    if (!release) return;
     macros::setClawClosed(false);
     macros::lowerAfterBackOff();
     pros::delay(100); // the claw open before backing off
@@ -900,7 +935,7 @@ void triplePin2() {
     scoreOnGoal();
 }
 
-// Sapphire Sim path "SkillsNew": 21.46 s planned with the robot's logged models (SL234)
+// Sapphire Sim path "SkillsNew": 35.71 s planned with the tank's Auto-Tune models (35.72 before)
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew{
     {.waypoints = {{.xIn = -61.8, .yIn = 0, .headingDeg = 90},
                    {.xIn = -47.33, .yIn = -18.99, .headingDeg = 176}},
@@ -911,25 +946,25 @@ const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew{
 // leg 2, from point 1
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew2{
     {.waypoints = {{.xIn = -47.33, .yIn = -18.99, .headingDeg = 176},
-                   {.xIn = -48.2, .yIn = -6.52, .headingDeg = 176}},
+                   {.xIn = -43.12, .yIn = -4.83, .headingDeg = 176}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::reverse},
 };
 // leg 3, from point 2
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew3{
-    {.waypoints = {{.xIn = -48.2, .yIn = -6.52, .headingDeg = 124.6},
-                   {.xIn = -35.89, .yIn = -15.03}},
+    {.waypoints = {{.xIn = -43.12, .yIn = -4.83, .headingDeg = 135.81},
+                   {.xIn = -35.11, .yIn = -13.07}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .direction = sapphirelib::motion::DriveDirection::forward},
-    {.waypoints = {{.xIn = -23.54, .yIn = -23.54, .headingDeg = 124.6}},
+    {.waypoints = {{.xIn = -24.23, .yIn = -24.26, .headingDeg = 135.81}},
      .constraints = {.forward = {.maxVelocity = 30, .maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
 // leg 4, from point 4
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew4{
-    {.waypoints = {{.xIn = -23.54, .yIn = -23.54, .headingDeg = 270},
+    {.waypoints = {{.xIn = -24.23, .yIn = -24.26, .headingDeg = 270},
                    {.xIn = -40.35, .yIn = -23.54, .headingDeg = 270}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
@@ -945,18 +980,18 @@ const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew5{
 };
 // leg 6, from point 6
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew6{
-    {.waypoints = {{.xIn = -25, .yIn = -23.54, .headingDeg = 223.2},
-                   {.xIn = -36.82, .yIn = -36.16}},
+    {.waypoints = {{.xIn = -25, .yIn = -23.54, .headingDeg = 224.94},
+                   {.xIn = -37.23, .yIn = -35.79}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .direction = sapphirelib::motion::DriveDirection::forward},
-    {.waypoints = {{.xIn = -49.14, .yIn = -49.28, .headingDeg = 223.2}},
+    {.waypoints = {{.xIn = -49.93, .yIn = -48.52, .headingDeg = 224.94}},
      .constraints = {.forward = {.maxVelocity = 30, .maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
 // leg 7, from point 8
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew7{
-    {.waypoints = {{.xIn = -49.14, .yIn = -49.28, .headingDeg = 0},
+    {.waypoints = {{.xIn = -49.93, .yIn = -48.52, .headingDeg = 0},
                    {.xIn = -49, .yIn = -39.5}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .direction = sapphirelib::motion::DriveDirection::forward},
@@ -985,89 +1020,157 @@ const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew9{
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -47.21, .yIn = -30.29, .headingDeg = 1}},
+};
+// leg 10, from point 14
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew10{
+    {.waypoints = {{.xIn = -41.5, .yIn = -56.85, .headingDeg = 265.99},
+                   {.xIn = -47.21, .yIn = -30.29, .headingDeg = 1}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
-// leg 10, from point 15
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew10{
+// leg 11, from point 15
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew11{
     {.waypoints = {{.xIn = -47.21, .yIn = -30.29, .headingDeg = 1},
                    {.xIn = -48, .yIn = -57.31, .headingDeg = 0}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::reverse},
 };
-// leg 11, from point 16
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew11{
+// leg 12, from point 16
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew12{
     {.waypoints = {{.xIn = -48, .yIn = -57.31, .headingDeg = 266},
                    {.xIn = -55, .yIn = -57.8},
                    {.xIn = -61.5, .yIn = -58.25, .headingDeg = 266}},
      .constraints = {.forward = {.maxVelocity = 23, .maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
-    {.waypoints = {{.xIn = -23.5, .yIn = -61}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -2.5, .yIn = -66}},
-     .constraints = {.forward = {.maxVelocity = 20, .maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -19.2, .yIn = -52.27, .headingDeg = 320}},
+    {.waypoints = {{.xIn = -41.5, .yIn = -56.85}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
+     .direction = sapphirelib::motion::DriveDirection::reverse},
 };
-// leg 12, from point 21
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew12{
-    {.waypoints = {{.xIn = -19.2, .yIn = -52.27, .headingDeg = 320},
-                   {.xIn = -6, .yIn = -58.5}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -49.5, .yIn = -57.45}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .direction = sapphirelib::motion::DriveDirection::forward},
-    {.waypoints = {{.xIn = -61, .yIn = -58.25, .headingDeg = 266}},
-     .constraints = {.forward = {.maxVelocity = 23, .maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-// leg 13, from point 24
+// leg 13, from point 19
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew13{
-    {.waypoints = {{.xIn = -61, .yIn = -58.25, .headingDeg = 266},
-                   {.xIn = -44, .yIn = -57.06}},
+    {.waypoints = {{.xIn = -41.5, .yIn = -56.85, .headingDeg = 265.99},
+                   {.xIn = -47.21, .yIn = -30.29, .headingDeg = 1}},
+     .constraints = {.forward = {.maxVelocity = 24, .maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 14, from point 20
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew14{
+    {.waypoints = {{.xIn = -47.21, .yIn = -30.29, .headingDeg = 1},
+                   {.xIn = -48, .yIn = -57.31, .headingDeg = 0}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::reverse},
 };
-// leg 14, from point 25
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew14{
-    {.waypoints = {{.xIn = -44, .yIn = -57.06, .headingDeg = 70},
-                   {.xIn = -29.3, .yIn = -50.62, .headingDeg = 58.5}},
+// leg 15, from point 21
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew15{
+    {.waypoints = {{.xIn = -48, .yIn = -57.31, .headingDeg = 266},
+                   {.xIn = -55, .yIn = -57.55},
+                   {.xIn = -61.5, .yIn = -58, .headingDeg = 266}},
+     .constraints = {.forward = {.maxVelocity = 23, .maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 16, from point 23
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew16{
+    {.waypoints = {{.xIn = -61.5, .yIn = -58, .headingDeg = 266},
+                   {.xIn = -36, .yIn = -63.5, .headingDeg = 270.41}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+    {.waypoints = {{.xIn = -1.3, .yIn = -63.75, .headingDeg = 270.41}},
+     .constraints = {.forward = {.maxVelocity = 26, .maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 17, from point 25
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew17{
+    {.waypoints = {{.xIn = -1.3, .yIn = -63.75, .headingDeg = 290.41},
+                   {.xIn = -19.2, .yIn = -52.27, .headingDeg = 320}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
-// leg 15, from point 26
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew15{
-    {.waypoints = {{.xIn = -29.3, .yIn = -50.62, .headingDeg = 58.5},
-                   {.xIn = -44, .yIn = -57.06}},
+// leg 18, from point 26
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew18{
+    {.waypoints = {{.xIn = -19.2, .yIn = -52.27, .headingDeg = 320},
+                   {.xIn = -6, .yIn = -56.75, .headingDeg = 270}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::reverse},
 };
-// leg 16, from point 27
-const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew16{
-    {.waypoints = {{.xIn = -44, .yIn = -57.06, .headingDeg = 266},
-                   {.xIn = -55, .yIn = -57.83},
-                   {.xIn = -61, .yIn = -58.25, .headingDeg = 266}},
+// leg 19, from point 27
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew19{
+    {.waypoints = {{.xIn = -6, .yIn = -56.75, .headingDeg = 270},
+                   {.xIn = -32, .yIn = -56.75, .headingDeg = 270},
+                   {.xIn = -48, .yIn = -55.1, .headingDeg = 270}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 20, from point 29
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew20{
+    {.waypoints = {{.xIn = -48, .yIn = -55.1, .headingDeg = 262},
+                   {.xIn = -55, .yIn = -56.09},
+                   {.xIn = -61.5, .yIn = -57, .headingDeg = 262}},
      .constraints = {.forward = {.maxVelocity = 23, .maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 21, from point 31
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew21{
+    {.waypoints = {{.xIn = -61.5, .yIn = -57, .headingDeg = 262},
+                   {.xIn = -45.9, .yIn = -56.2}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 22, from point 32
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew22{
+    {.waypoints = {{.xIn = -45.9, .yIn = -56.2, .headingDeg = 74.58},
+                   {.xIn = -29.3, .yIn = -51.62, .headingDeg = 74.58}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 23, from point 33
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew23{
+    {.waypoints = {{.xIn = -29.3, .yIn = -51.62, .headingDeg = 74.58},
+                   {.xIn = -51.2, .yIn = -53.9, .headingDeg = 84.06}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 24, from point 34
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew24{
+    {.waypoints = {{.xIn = -51.2, .yIn = -53.9, .headingDeg = 262},
+                   {.xIn = -61.5, .yIn = -57, .headingDeg = 262}},
+     .constraints = {.forward = {.maxVelocity = 23, .maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::forward},
+};
+// leg 25, from point 35
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew25{
+    {.waypoints = {{.xIn = -61.5, .yIn = -57, .headingDeg = 262},
+                   {.xIn = -50, .yIn = -57.75}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
+     .direction = sapphirelib::motion::DriveDirection::reverse},
+};
+// leg 26, from point 36
+const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew26{
+    {.waypoints = {{.xIn = -50, .yIn = -57.75, .headingDeg = 40.9},
+                   {.xIn = -4.43, .yIn = -5.11, .headingDeg = 40.9}},
+     .constraints = {.forward = {.maxAcceleration = 120}},
+     .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
 
 // in registerAutons(): selector.addRoutine("SkillsNew", &skillsNew);
-// Sapphire Paths points: {"legs":["kSkillsNew","kSkillsNew2","kSkillsNew3","kSkillsNew4","kSkillsNew5","kSkillsNew6","kSkillsNew7","kSkillsNew8","kSkillsNew9","kSkillsNew10","kSkillsNew11","kSkillsNew12","kSkillsNew13","kSkillsNew14","kSkillsNew15","kSkillsNew16"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0},"turnToDeg":124.6},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"liftOnGrab":true,"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0},"turnToDeg":223.2},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true},"11":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2},"12":{"autoClaw":"on"},"14":{"lift":{"goal":"alliance","level":4},"liftOnGrab":true,"grabClearIn":6},"15":{"score":true},"16":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"loop":{"from":11,"count":3}},"17":{"autoClaw":"on"},"20":{"lift":{"goal":"alliance","level":1},"liftOnGrab":true,"grabClearIn":6,"halfTurns":6},"21":{"score":true},"22":{"lift":{"goal":"alliance","level":0}},"23":{"autoClaw":"on"},"25":{"lift":{"goal":"alliance","level":2},"liftOnGrab":true,"grabClearIn":6,"turnToDeg":70,"turnMinVolts":2},"26":{"score":true},"27":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2},"28":{"autoClaw":"on"},"29":{"loop":{"from":24,"count":3}}}}
+// Sapphire Paths points: {"legs":["kSkillsNew","kSkillsNew2","kSkillsNew3","kSkillsNew4","kSkillsNew5","kSkillsNew6","kSkillsNew7","kSkillsNew8","kSkillsNew9","kSkillsNew10","kSkillsNew11","kSkillsNew12","kSkillsNew13","kSkillsNew14","kSkillsNew15","kSkillsNew16","kSkillsNew17","kSkillsNew18","kSkillsNew19","kSkillsNew20","kSkillsNew21","kSkillsNew22","kSkillsNew23","kSkillsNew24","kSkillsNew25","kSkillsNew26"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0},"turnToDeg":135.81,"turnSettle":true},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"liftOnGrab":true,"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0},"turnToDeg":224.94,"turnSettle":true},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true},"11":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"12":{"autoClaw":"on"},"14":{"lift":{"goal":"alliance","level":4},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"15":{"score":true},"16":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"17":{"autoClaw":"on"},"19":{"lift":{"goal":"alliance","level":5},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"20":{"score":true},"21":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true,"loop":{"from":16,"count":2}},"22":{"autoClaw":"on"},"23":{"grabAtEnd":true},"25":{"lift":{"goal":"alliance","level":1},"liftOnGrab":true,"grabClearIn":6,"halfTurns":4,"waitHalfTurns":true,"turnToDeg":290.41,"turnMinVolts":4},"26":{"score":true,"scoreDipDeg":10},"27":{"lift":{"goal":"alliance","level":0},"turnToDeg":270,"turnMinVolts":2,"turnSettle":true},"29":{"turnToDeg":262,"turnMinVolts":2,"turnSettle":true},"30":{"autoClaw":"on"},"31":{"grabAtEnd":true},"32":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"grabClearIn":6,"turnToDeg":74.58,"turnMinVolts":2,"waitLift":true},"33":{"score":true},"34":{"autoClaw":"on","lift":{"goal":"alliance","level":0},"turnToDeg":262,"turnMinVolts":2,"turnSettle":true},"35":{"grabAtEnd":true,"loop":{"from":31,"count":2}},"36":{"lift":{"goal":"center","level":1},"turnToDeg":40.9,"turnMinVolts":2,"waitLift":true},"37":{"score":true,"scoreDipDeg":10,"scoreHold":true}},"fromRobot":true}
 void skillsNew() {
     setPose(-61.8, 0, 90);
     macros::setClawClosed(true);
@@ -1075,14 +1178,14 @@ void skillsNew() {
     halfturn::turn(2);
     halfturn::waitForTurn(1500);
     pros::delay(500);
-    followTrajectory(kSkillsNew, {.stallMs = 100});
+    followTrajectory(kSkillsNew, {.stallMs = 100, .startFromRobotIn = 6});
     scoreOnGoal();
-    runAsync([] { followTrajectory(kSkillsNew2, {.chain = true}); });
+    runAsync([] { followTrajectory(kSkillsNew2, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setLiftLevel(macros::Goal::alliance, 0);
     waitForMotion();
-    turnTo(124.6, {.chain = true});
-    runAsync([] { followTrajectory(kSkillsNew3, {.chain = true}); });
+    turnTo(135.81);
+    runAsync([] { followTrajectory(kSkillsNew3, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setAutoClaw(true);
     macros::liftOnGrab(macros::Goal::alliance, 2);
@@ -1090,71 +1193,137 @@ void skillsNew() {
     macros::setAutoClaw(false);
     waitForMotion();
     turnTo(270, {.chain = true});
-    followTrajectory(kSkillsNew4, {.stallMs = 100});
+    followTrajectory(kSkillsNew4, {.stallMs = 100, .startFromRobotIn = 6});
     scoreOnGoal();
-    runAsync([] { followTrajectory(kSkillsNew5, {.chain = true}); });
+    runAsync([] { followTrajectory(kSkillsNew5, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setLiftLevel(macros::Goal::alliance, 0);
     waitForMotion();
-    turnTo(223.2, {.chain = true});
-    runAsync([] { followTrajectory(kSkillsNew6, {.chain = true}); });
+    turnTo(224.94);
+    runAsync([] { followTrajectory(kSkillsNew6, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setAutoClaw(true);
     macros::liftOnGrab(macros::Goal::alliance, 3);
     waitForMotion();
     turnTo(0, {.chain = true, .minVolts = 2});
-    followTrajectory(kSkillsNew7, {.stallMs = 100});
+    followTrajectory(kSkillsNew7, {.stallMs = 100, .startFromRobotIn = 6});
     scoreOnGoal();
-    runAsync([] { followTrajectory(kSkillsNew8, {.chain = true}); });
+    runAsync([] { followTrajectory(kSkillsNew8, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setLiftLevel(macros::Goal::alliance, 0);
     waitForMotion();
-    turnTo(266, {.chain = true, .minVolts = 2});
-    for (int i = 0; i < 3; i++) {
-        runAsync([] { followTrajectory(kSkillsNew9, {.stallMs = 100}); });
+    turnTo(266, {.minVolts = 2});
+    runAsync([] { followTrajectory(kSkillsNew9, {.startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setAutoClaw(true);
+    macros::liftOnGrab(macros::Goal::alliance, 4, 6);
+    waitForMotion();
+    macros::waitForLift(1500);
+    followTrajectory(kSkillsNew10, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew11, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    waitForMotion();
+    turnTo(266, {.minVolts = 2});
+    for (int i = 0; i < 2; i++) {
+        runAsync([] { followTrajectory(kSkillsNew12, {.startFromRobotIn = 6}); });
         if (!waitUntilWaypoint(1)) return;
         macros::setAutoClaw(true);
-        macros::liftOnGrab(macros::Goal::alliance, 4 + i, 6);
+        macros::liftOnGrab(macros::Goal::alliance, 5 + i, 6);
         waitForMotion();
+        macros::waitForLift(1500);
+        followTrajectory(kSkillsNew13, {.stallMs = 100, .startFromRobotIn = 6});
         scoreOnGoal();
-        runAsync([] { followTrajectory(kSkillsNew10, {.chain = true}); });
+        runAsync([] { followTrajectory(kSkillsNew14, {.chain = true, .startFromRobotIn = 6}); });
         if (!waitUntilWaypoint(1)) return;
         macros::setLiftLevel(macros::Goal::alliance, 0);
         waitForMotion();
-        turnTo(266, {.chain = true, .minVolts = 2});
+        turnTo(266, {.minVolts = 2});
     }
-    runAsync([] { followTrajectory(kSkillsNew11, {.stallMs = 100}); });
+    runAsync([] { followTrajectory(kSkillsNew15, {.startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setAutoClaw(true);
     macros::liftOnGrab(macros::Goal::alliance, 1, 6);
-    if (!waitUntilWaypoint(4)) return;
-    halfturn::turn(6);
     waitForMotion();
-    scoreOnGoal();
-    runAsync([] { followTrajectory(kSkillsNew12); });
+    macros::grabNow();
+    runAsync([] { followTrajectory(kSkillsNew16, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(2)) return;
+    halfturn::turn(4);
+    waitForMotion();
+    turnTo(290.41, {.minVolts = 4});
+    halfturn::waitForTurn(2500);
+    followTrajectory(kSkillsNew17, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal(10);
+    runAsync([] { followTrajectory(kSkillsNew18, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setLiftLevel(macros::Goal::alliance, 0);
-    if (!waitUntilWaypoint(2)) return;
-    macros::setAutoClaw(true);
-    macros::liftOnGrab(macros::Goal::alliance, 2, 6);
     waitForMotion();
-    for (int i = 0; i < 3; i++) {
-        followTrajectory(kSkillsNew13, {.chain = true});
-        turnTo(70, {.chain = true, .minVolts = 2});
-        followTrajectory(kSkillsNew14, {.stallMs = 100});
+    turnTo(270, {.minVolts = 2});
+    followTrajectory(kSkillsNew19, {.chain = true, .startFromRobotIn = 6});
+    turnTo(262, {.minVolts = 2});
+    runAsync([] { followTrajectory(kSkillsNew20, {.startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setAutoClaw(true);
+    macros::liftOnGrab(macros::Goal::alliance, 3, 6);
+    waitForMotion();
+    macros::grabNow();
+    for (int i = 0; i < 2; i++) {
+        followTrajectory(kSkillsNew21, {.chain = true, .startFromRobotIn = 6});
+        turnTo(74.58, {.minVolts = 2});
+        macros::waitForLift(1500);
+        followTrajectory(kSkillsNew22, {.stallMs = 100, .startFromRobotIn = 6});
         scoreOnGoal();
-        runAsync([] { followTrajectory(kSkillsNew15, {.chain = true}); });
+        runAsync([] { followTrajectory(kSkillsNew23, {.chain = true, .startFromRobotIn = 6}); });
         if (!waitUntilWaypoint(1)) return;
         macros::setLiftLevel(macros::Goal::alliance, 0);
-        waitForMotion();
-        turnTo(266, {.chain = true, .minVolts = 2});
-        runAsync([] { followTrajectory(kSkillsNew16); });
-        if (!waitUntilWaypoint(1)) return;
         macros::setAutoClaw(true);
-        if (i + 1 < 3) macros::liftOnGrab(macros::Goal::alliance, 2 + (i + 1), 6);
+        // the last trip onto goal 2 lifts to 600 deg, not L4 (user: the stacks go on inverted,
+        // between ALLIANCE's L3 and L4, until that has its own table). By hand: the planner's
+        // Copy C++ puts L4 back
+        if (i + 1 < 2) macros::liftOnGrabDeg(macros::Goal::alliance, 600, 6);
         waitForMotion();
+        turnTo(262, {.minVolts = 2});
+        followTrajectory(kSkillsNew24, {.startFromRobotIn = 6});
+        macros::grabNow();
     }
+    runAsync([] { followTrajectory(kSkillsNew25, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::center, 1);
+    waitForMotion();
+    turnTo(40.9, {.minVolts = 2});
+    macros::waitForLift(1500);
+    followTrajectory(kSkillsNew26, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal(10, false);
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 // "Skills": skillsNew() with the localizer's corrections off (user 2026-12-11, after SL234), on
 // odometry alone; back on when it ends. In SL234 MCL's pose fit the walls within 0.1-0.4in while
@@ -1162,9 +1331,20 @@ void skillsNew() {
 // true runs it with MCL as before.
 constexpr bool kSkillsMcl = true;
 
+// RAMSETE's b for Skills, per square meter (the library's 20 elsewhere; user: follow harder, the
+// loader run-ins kept coming in low). Sim, a 13.5in run-in from 1.5in off its line: 20 still 1.0in
+// off at the loader, 40 0.47, 60 0.11; its long chain stays stable through 80. Unchecked on the robot.
+constexpr double kSkillsRamseteBPerM2 = 60.0;
+
 void skillsRoutine() {
     setMcl(kSkillsMcl);
+    auto& chassis = robot::drivetrain();
+    const sapphirelib::motion::TankTrackingConfig tracking = chassis.trajectoryTracking();
+    sapphirelib::motion::TankTrackingConfig skills = tracking;
+    skills.ramseteB = kSkillsRamseteBPerM2 / (39.37 * 39.37);
+    chassis.setTrajectoryTracking(skills);
     skillsNew();
+    chassis.setTrajectoryTracking(tracking);
     setMcl(true);
 }
 

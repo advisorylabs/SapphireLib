@@ -90,6 +90,7 @@ void TankTrajectoryFollower::begin(const Trajectory& trajectory,
     lastMs_ = nowMs;
     started_ = false;
     wasHolding_ = false;
+    wasStuck_ = false;
     finalErrorIn_ = 0.0;
     progress_ = TrajectoryProgress{.running = true};
     piece_ = 0;
@@ -139,7 +140,6 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
 
     const Trajectory& trajectory = *trajectory_;
     const bool holding = referenceTimeS_ >= trajectory.durationS();
-    const bool holdStarted = holding && wasHolding_;
     // the hold starts from scratch, not from whatever its PIDs last did
     if (holding && !wasHolding_) {
         forwardHold_.reset();
@@ -203,10 +203,16 @@ TrackingTick TankTrajectoryFollower::update(const odom::Pose& pose, const odom::
         chainedOut_ = true;
     }
 
-    // a hold whose robot stops closing in short of settling gives up (stallMs)
-    if (holding) {
+    // a hold whose robot stops closing in short of settling gives up (stallMs), and so does a plan
+    // paused for a robot that has stopped closing in on it: pressed on a goal 4in behind the plan
+    // (maxLagIn), the plan waited, never reached its hold, and pushed at 1.7V to the timeout
+    // (SL000244's first score, 1.5s)
+    const bool stuck = holding || clock.paused;
+    const bool stuckStarted = stuck && wasStuck_;
+    wasStuck_ = stuck;
+    if (stuck) {
         const double forwardErrorIn = std::fabs(tick.errors.forwardIn);
-        if (!holdStarted || forwardErrorIn <= holdBestForwardIn_ - kStallProgressIn ||
+        if (!stuckStarted || forwardErrorIn <= holdBestForwardIn_ - kStallProgressIn ||
             headingErrorDeg <= holdBestHeadingDeg_ - kStallProgressDeg) {
             holdMovingMs_ = nowMs;
             holdBestForwardIn_ = forwardErrorIn;

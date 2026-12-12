@@ -164,6 +164,182 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   autoClaw on mid-leg anyway; SL234's loader grabs came in at 17-42 in/s. Skills' loader run-ins
   (sections into 13, 18, 24 from 23, 29) are capped 23 in/s, 5V on the logged models (user).
   First stack point back on (-T, -T). Triple Pin SL208-218: all 10 complete, ~11s.
+- 2026-12-11 (user), all unchecked on the robot: goal 2's loop score (point 26) 1in lower; its
+  loop 2 times (L2-L3), the last loader grab backs to (-50, -57.75) (old skills()'s line, ~3in
+  clear of goal 2), turns to the center, CENTER L2, back 6in. Grab check (macros::countScore(),
+  every routine's scoreOnGoal()): 6in from each autoClaw grab the claw sensor says held or empty;
+  an empty score (or open claw) drops the goal's later levels one until its L1 or another goal.
+  Planner point "Wait for lift" (waitLift, a hold: macros::waitForLift(1500) after the turn):
+  goal 1's loop at its back-out's end (leg 9 split there), goal 2's after its turn. scoreOnGoal()
+  above L3 settles 350ms from the stop (waitForLift counts). The planner sim still stops at point
+  20 (old routine too), so goal 2 and the center aren't sim-checked; goal 1's loader trips there
+  score an open claw, so its sim levels drop.
+- SL240 (that routine, 57s, through the center): every goal-1 grab held; all 3 goal-2-side loader
+  trips (2 loop + center) never grabbed, ending at y -54.3/-55.0/-55.9 heading 255-258 (goal 1's
+  -56.3..-57.0, ~263): the back-out off goal 2 to (-44, -57.06) ended 3-5in high. The grab check
+  saw it (carried=0, levels held). Now (user): straight back off goal 2 along 58.5 to (-41.34, -59),
+  that side's loader points 2in lower (line -60.25); the far toggle (point 25) waits for its 6 half
+  turns (planner "wait for them", waitHalfTurns, a hold: halfturn::waitForTurn(3500)); goal 1's
+  loop unrolled, L4 as before, L5-L6 onto the goal capped 24 in/s (half the leg's 47 planned).
+- SL242: L6's loader trip never fired though the robot was as deep as L4/L5 (front sensor 7.87in
+  vs 7.7-8.1; odometry x drifted 1.2in), lift down, armed in time; likely no Pin in the claw's line
+  (unprovable: "mech" logged only in driver control). autoClaw stayed on and shut on goal 1's own
+  stack (score_check by=sensor). Now: autoClaw's task logs "mech" every 10ms while on (phase -1),
+  and the mode gives up after 3in in then 3in back with no grab (auto_claw_missed; its liftOnGrab
+  dropped, so the score counts empty). Not for a floor stack it drives past (no back-up).
+- SL244: the first score (point 1 past the goal, to keep speed) stopped 4.6in short, 4in behind
+  the plan: paused (maxLagIn), it never reached its hold, so stallMs never ran, and it pushed 1.7V
+  for 1.5s to the timeout. stallMs now also runs while the plan is paused (tank_tracking.cpp,
+  robot.js). Goal 2's loop trips 2 and 3 missed: the score met the goal at 70-72 deg (its leg runs
+  straight from the turn at 69.7; the plan bent it to 58.5), the back-out along 58.5 ended 3in high,
+  the run-in curved back at 255 deg, the claw sensor missed the Pin until the loader squared the
+  robot, then it stood with the Pin at 53-64mm (kGrabMm 27). The score's heading is now 69.69, and
+  it backs straight along it to (-50.67, -59.53) on the run-in's 266 line. The user's 4 half turns at
+  the far toggle are in the points (wait 2500). Unchecked on the robot.
+  Goal 2 skips L2 (user): L1, then its loop L3, then 600 deg instead of L4 (stacks go on inverted
+  until that has its own table): macros::liftOnGrabDeg() (counts as the level at or above it, so
+  L4's settle; the dip goes from 600 toward L3). A hand edit in skillsNew()'s loop: the planner's
+  points still say L3 + 1 a loop, so its Copy C++ puts L4 back. The sim's kScoreExtraDipDeg is 30,
+  the C++'s 60 (not mirrored; predates this).
+- SL246: pose matched the walls at every loader stop (left sensor within 0.4in of expected). Goal 1's
+  grabs arrived at y -56.6/-57.3; goal 2's three trips at -58.2..-58.8 (the robot's left; the first
+  grabbed and lost it, the others missed), as did goal 1's one miss (-58.1). Goal 2's loader points
+  1.5in higher (line -58.75; back-out to (-45.67, -57.68) on its 266 line). Unchecked on the robot.
+- SL248: off goal 2's L1 score the reverse to (-6, -58.5) ended 3.6in short at 281-284 deg, drove west
+  nose 14-17 deg toward goal 2, caught it at (-20.6, -59.4) and the routine ended (stall, then return).
+  Now (user: keep the nose straight through the alley): turnTo(270) at point 27 (chained), then a
+  point (-32, -58.5) heading 270 past goal 2 (plan 269-271 deg there), then on to the loader.
+- SL249: L6's loader trip never armed: setAutoClaw(true) turned on with the loader's Pin already at
+  102mm (< kPieceDetectMm 125, L5's read 129), so it waited to see the claw empty 400ms, which never
+  came; the Pin sat at 18-22mm 250ms. Now turning on kAutoClawArmTravelIn 6in (wheel, net) from where
+  the claw opened arms with a Pin in view too (sim: straight-line). The turn at point 27 ended at once
+  (chained: 266.5 within 5 of 270) and the robot drifted 2in toward the wall in the alley (y -61.45,
+  left side ~2in off it), then reached the loader at 258 deg and missed. Planner point option
+  "Settle" (turnSettle: the turn settles within 2 deg, not chained); point 27 has it. Alley y stays
+  -58.5 then (superseded below).
+- SL251: at point 27's turn the robot sat 3s hung on the cup/Pin/cup (user), 6 deg off. Through the alley the robot ran y -57.1..-59.1, into the cup/Pin/cup on the wall at
+  (-26.7/-23.5/-20.4, -68.67) (user). Alley now y -57.0 (user: 1.5-2in higher). field.js: goal 2's
+  flat edge at y -49.9, so a 13.75in robot at -57.0 clears it by ~0.25in in the model. Goal 2's
+  loader trips came in at y ~-58.6, heading 261-263 (left sensor 6.1-6.3 vs goal 1's 7.5-7.8; Pin
+  108-118mm beside the claw). They now use goal 1's own points: back-out to (-48, -57.31) (heading
+  73.08, straight off the score), turnTo(266), run-in (-55, -57.8) -> (-61.5, -58.25); the first trip
+  from the alley comes onto the same line (point 29 (-50, -57.45)).
+- SL252: goal 1's loader grabs held at y -56.1..-57.1, heading 263-268; the two lost (held=0) came in
+  at y -58.3, heading 268-272. Why the offset (user): the claw is wider than the loader, so square on
+  it closes on the loader's outside. Alley +0.25 (y -56.75, user); every run-in carrying a Pin to goal
+  2 (points 22-23, 29-30, 33-35) 0.25in to the robot's right (+y): line -58.0 at the loader.
+- SL255: the opening score stops on the goal at (-45.3, -14.2) 197 deg every time (SL244 the same),
+  not the plan's (-47.33, -18.99) 176; the chained back-up never corrects sideways, so it ended 4.2in
+  off point 2 and the robot swung to 133 deg on the stack leg (plan 124.6): the claw shut 10in out at
+  29 in/s with the stack on its left (grab_check empty, level held). Point 2 now (-44, -7.7), where it
+  gets to, and the stack leg straight from there (127.75 deg). Goal 2's trip from the alley came in
+  1.65in high at full speed (the alley section is uncapped; 0.8in high and 5 deg off at the run-in's
+  start) and stood with the Pin at 49-55mm: it now stops on goal 2's turn point (-48, -57.06),
+  turnTo(266), and runs goal 1's run-in. Center: CENTER L2 = 485 deg, reached exactly; now CENTER L1
+  (user: nothing is scored on the center before this, it should always have been L1; the earlier
+  "center starts with a Pin" here was wrong). Loader (field.js): center y -58.81, -60.82..-56.80.
+  Every turnTo(266) point is 1.5-1.75in above its center and every run-in ends 0.56-0.81 above; on
+  the robot the turns ended at y -53.7..-57.9, all above. The chained turns end at 270-272 (5 deg
+  short, turning counterclockwise), so the run-in starts nearly square and swings to 266 on the way. Now every
+  turnTo(266) settles (turnSettle, user): within 2 deg before the run-in, ~0.3s more a trip (the plan's
+  time doesn't count turns).
+- SL260: goal 2's loop grabs all held. Its loop scores stopped 2.2-3.3in short at 76-83 deg: the
+  back-out from the loader ended 1.8in short of point 32 and the turn moved it 0.6in up, so the score
+  leg started 2.4in off its line and swung onto it into the goal. Point 32 now (-45.9, -56.2), where it
+  turns, and the leg straight from there (74.58 deg). macros::grabNow() (planner point "Grab at end",
+  grabAtEnd, a hold): the claw shut at the point if still open, as autoClaw's grab (liftOnGrab and the
+  grab check go on). On every run-in carrying a Pin to goal 2 (points 23, 31, 36; user: close it no
+  matter what before pulling out, autoClaw may fire first). An empty grab check (6in after any autonomous
+  grab, autoClaw's or grabNow()'s) opens the claw again and sends the lift to L0 (user: a shut claw
+  raised on nothing knocks the stack over); the score then counts empty (event claw,empty_grab).
+- 2026-12-11 (user): the back-up off goal 1's first score 3in longer, along the 17 deg it really backs
+  (point 2 (-43.12, -4.83); turning to the stack from ~14in out swept a corner over the goal), stack
+  leg 133.7 deg. Skills runs RAMSETE b 60/m^2 (kSkillsRamseteBPerM2 in skillsRoutine(), restored
+  after; user: follow harder, run-ins came in low). Sim, a 13.5in run-in from 1.5in off its line: b 20
+  ends 1.0in off, 40 0.47, 60 0.11; the long chain stays stable to 80. The planner's sim and Run use
+  the library's 20. Unchecked on the robot (it saturates, unlike the sim's tank: watch for wobble).
+- SL264-266: both floor stacks passed on the claw's left (stack 2 missed in all three, stack 1 in 266).
+  Odometry matched the walls (0.5in at 2.3s and 6s); the legs started off their lines: the chained
+  back-ups stopped ~1.5in short of points 2/6 (chainErrorIn 3) and the chained turns 5 deg short, so
+  stack 2's leg began 1.7in right at 228 deg, swung to 213 and pointed the claw ~1in left of the stack.
+  Now points 2 and 6 settle, and the legs into them hand over within 0.5in (planner "Reach", turnReach
+  -> .chainErrorIn = 0.5; on every settled turn it cost ~2s, SL268). Goal 2's first
+  score turned late: the toggle run stops on the toggle at (-1, -60.5) (SL260-265), 6in short of (-2.5,
+  -66), so the score leg started 6in off its line, steered down toward it, then turned up late; point 25
+  now (-1.3, -62). SL264 ran 58.1s. Unchecked on the robot.
+- SL268 (62.6s: past 60, the center score at 61.65s): every grab held. Motions +2.9s on SL264, most of
+  it the 0.5in hand-overs on the loader turn points (goal 2's back-outs +0.65s each), so only points
+  2 and 6 Reach now. Stack 2 left again though odometry put it centered (walls: the robot 0.6in lower
+  at the leg's start); its line now aims 1in to the robot's right (224.94 deg). The toggle run's plan
+  dropped to y -61 over the cup/Pin/cup and the robot backed into them at 280-286 deg: point 24 now
+  (-15, -57) (planned clearance >= 2.4in, cups r 2), 25 (-1.3, -60.5). Goal 2's loader trips (user: 1in
+  higher, steeper): turn points (-48, -55.1) turnTo(262), run-in (-55, -56.09) -> (-61.5, -57.0); the
+  low ones were the loop trips, at y -58 heading 271-273. Unchecked on the robot.
+- Legs start from the robot (2026-12-11, user): TrajectoryFollowConfig::startFromRobotIn (auton::
+  followTrajectory() only; auton.js mirrors it): within that of the leg's first point, the first point
+  becomes the robot's pose and heading and the leg is planned again on the brain (event traj_start
+  robot/kept/planned ms=); kept as planned past it, past half way to the next point, or turned > 30
+  deg. A planner document's fromRobot ("fromRobot": true in the points line, no UI yet) puts
+  .startFromRobotIn = 6 on every leg; Skills has it. Points 2/6 no longer Reach (0.85s); the
+  per-point "where it really ends up" moves above still stand. Planning time on the brain unmeasured
+  (read traj_start planned ms in the next log). Unchecked on the robot.
+- SL269 (legs from the robot): 31 legs re-planned in 1.4-8.6ms, one kept (6.4in off). Moving only the
+  first point bent loader run-ins into an S through their middle point (plan heading 266 -> 252 ->
+  266; the settled turns leave the robot ~1.3in off the turn point): the offset now fades along the
+  leg's points to none at its end (7 deg instead of 15 on that run-in). First stack missed: autoClaw
+  fired at 168mm doing 39in/s, shut at 103mm, the robot knocked the stack aside (73, 92, 177, 1640mm)
+  and the grab check caught 92mm: held. Now held needs the Pin in view kGrabHeldMs 150 past
+  kGrabCheckIn (macros.cpp, macros.js); kClawLeadMs 125 -> 110 (user: grabbing early; the sim's 75 is
+  its own). The toggle run settled at (-1.7, -60.2) short of the toggle: point 25 y -63.
+- Toggle run wall-rides (user, 2026-12-11): backing out of the loader onto the wall at point 24
+  (-36, -63.5), then straight along it (270.41 deg) to the toggle at 25 (-1.3, -63.75), the back
+  plowing the cup/Pin/cup; the wall section 26 in/s (was 20). Touching is center y -63.4. The plan's
+  curve onto the wall ripples on through the junction: entered further west, the ride bowed 1-6in off
+  the wall at the cups; from -36 the wall-side edge stays within 0.4in of the wall from x -32. The
+  entry swings to ~292 deg at ~40 in/s, its rear corner meeting the wall at ~20 deg. Unchecked on the
+  robot.
+- On goal 2's toggle (point 25) the robot pivots 20 deg clockwise against the wall, turnTo(290.41,
+  4V floor), for the toggle's traction (user). The planner now puts a point's turn before its
+  waitHalfTurns, so it runs while the half turns do. It settles within 2 deg (not chained: no leg
+  follows directly); if the wall stops it short it can sit up to turnTo's 3s timeout. Unchecked.
+- Goal 2's first score (point 26) is scoreOnGoal(10) (user; 20 before): the dip 10 deg deeper,
+  the claw shut until the lift is within kDipReachDeg 5 of it (kDipWaitMs 1000 at most; event
+  auton score_dip). Planner point field scoreDipDeg ("dip N deeper" by Score); routines.js mirrors it.
+- The last score (center, point 38) is scoreOnGoal(10, false) (user): 10 deg deeper and it never lets
+  go (planner "keep hold", scoreHold). The 6in back-up after it (old point 39) is gone, since backing
+  with the claw shut would drag the stack off: Skills ends holding it on the center.
+- SL277 (older build: center released): every goal-2 loader grab held, but the loop run-ins wiggled
+  (plan 262 -> 270 -> 262): the back-outs stopped ~(+0.7, -1.75) off point 34 and the 170 deg turn
+  slid the robot ~(+2.5, +0.55) east (walls agree: a real slide, not odometry), so legs from the robot
+  started 3-4in off the line and the fade bent them back. Point 34 now (-51.2, -53.9) (back-out
+  heading 84.06), where the turn should land it on the 262 line, and the loop run-in is straight
+  (middle point gone; autoClaw on at the back-out's end). Stack 1 missed: by odometry the leg was on
+  its line (start pose matches SL266-269 to 0.2in), but the front sensor read something 6.3in out
+  ~3.5in right of the line at the stack; earlier misses were on the left, so placement/contact
+  variance, not moved.
+- SL278: goal 2's third trip never lifted (it held the Pin, 28mm): autoClaw's liftOnGrabDeg(600) came
+  before the point's setLiftLevel(alliance, 0), which cancels a waiting grab lift (event
+  lift_on_grab,cancel,lift; SL277's change put both on point 34). The planner now emits a point's lift
+  before its autoClaw/liftOnGrab. The claw's piece range was not the problem: kPieceDetectMm is 125
+  (held grabs read 28-75mm), so 70 would narrow it; unchanged.
+- SL283: both floor stacks knocked aside at the claw. Each leg started 2-3in off its first point
+  (after the settled turn), and fading the offset kept the end's heading, so the re-planned leg was an
+  S (stack 1 plan 134 -> 125 -> 134; robot 114 -> 126, stack 2 214 -> 233) swinging in at the stack.
+  Now a straight leg (points within 0.5in of first->last, headings within 3 deg of it) is re-planned
+  straight from the robot to its last point, headings along that line (back-led legs face against
+  it); event traj_start robot,straight=1. Curved legs still fade. auton.js mirrors it. Sim-checked
+  only.
+- A missed grab still lifts (user 2026-12-12: what gets under the claw clears out): autoClaw turned
+  off with no grab (the floor stacks' leg end), autoClaw giving up (auto_claw_missed) or an empty grab
+  check all send liftOnGrab's lift up with the claw open (macros::liftOpenOnMiss(), event
+  lift_on_grab,lift_open,<why>); the empty check no longer drops the lift to L0. The claw stays open,
+  so the score counts empty and the goal's later levels drop one (countScore()). grabNow() still shuts
+  the claw at the loader; its check reopens it if empty. macros.js mirrors it. Unchecked on the robot.
+- SL286: goal 1's loader trips swung ~30 deg up at the loader and missed (2 of 4): their leg runs in
+  and backs out along one line, so the straight-leg check took it as straight and planned to the
+  back-out's end, behind the robot. Straight now also needs every point further along than the last
+  (none past the end). First stack ~1in left every run (user): point 4 1in to the robot's right
+  (-24.23, -24.26), point 3 on the new line, turn and headings 135.81.
 
 ## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
 - Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in

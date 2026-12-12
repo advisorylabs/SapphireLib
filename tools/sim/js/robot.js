@@ -870,6 +870,7 @@
       this.lastMs = nowMs;
       this.started = false;
       this.wasHolding = false;
+      this.wasStuck = false;
       this.finalErrorIn = 0.0;
       this.progress = { running: true, section: 0, distanceIn: 0, timeS: 0, paused: false, piece: 0 };
       this.piece = 0;
@@ -916,7 +917,6 @@
 
       const trajectory = this.trajectory;
       const holding = this.referenceTimeS >= trajectory.durationS();
-      const holdStarted = holding && this.wasHolding;
       if (holding && !this.wasHolding) {
         this.holds.forward.reset();
         this.holds.turn.reset();
@@ -966,10 +966,14 @@
         this.reason = 'settled';
         this.chainedOut = true;
       }
-      // a hold whose robot stops closing in short of settling gives up (TrajectoryFollowConfig::stallMs)
-      if (holding) {
+      // a hold whose robot stops closing in short of settling gives up (TrajectoryFollowConfig::stallMs),
+      // and so does a plan paused for a robot that has stopped closing in on it (tank_tracking.cpp)
+      const stuck = holding || clock.paused;
+      const stuckStarted = stuck && this.wasStuck;
+      this.wasStuck = stuck;
+      if (stuck) {
         const forwardErrorIn = Math.abs(errors.forwardIn);
-        if (!holdStarted || forwardErrorIn <= this.holdBestForwardIn - kStallProgressIn ||
+        if (!stuckStarted || forwardErrorIn <= this.holdBestForwardIn - kStallProgressIn ||
           headingErrorDeg <= this.holdBestHeadingDeg - kStallProgressDeg) {
           this.holdMovingMs = nowMs;
           this.holdBestForwardIn = forwardErrorIn;

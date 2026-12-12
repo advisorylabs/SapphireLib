@@ -118,6 +118,11 @@
   // a score's claw opens once the lift reaches the dip or this long into it, as R2's
   // (macros.cpp's kScoreReleaseMs)
   const kScoreReleaseMs = 100;
+  // autons.cpp's kTallSettleAboveLevel / kTallSettleMs: a score above L3 settles 350ms from the stop
+  const kTallSettleAboveLevel = 3;
+  const kTallSettleMs = 350;
+  // auton.js's step: what one yield of a routine's wait stands for
+  const kAutonLoopMs = 10;
   // how far off the goal the robot backs before the lift comes down: the claw clear of the stack
   const kLiftClearIn = 3.5;
   // the drives to the stops, where the robot turns for its next run: chained, ending the first tick
@@ -339,11 +344,29 @@
     }).map((r) => Object.assign(r, { x1In: Math.max(-h, Math.min(h, r.x1In)), x2In: Math.max(-h, Math.min(h, r.x2In)) }));
   }
 
-  // R2's score from autonomous: up at its level, the dip, and let go as R2 does (kScoreReleaseMs)
-  function* score(a, m) {
-    yield* m.waitForLift(1500);
-    m.setLiftDeg(m.liftScoreDeg());
-    yield* m.waitForLift(kScoreReleaseMs);
+  // R2's score from autonomous: up at its level, the dip, and let go as R2 does (kScoreReleaseMs).
+  // Above L3 the tall lift settles kTallSettleMs from the stop first, and the grab's check sets the
+  // goal's later levels (autons.cpp's scoreOnGoal(), macros::countScore())
+  function* score(a, m, extraDipDeg = 0, release = true) {
+    // waitForLift() counted in its 10ms steps, towards the settle
+    let steps = 0;
+    const lift = m.waitForLift(1500);
+    for (let r = lift.next(); !r.done; r = lift.next()) {
+      ++steps;
+      yield r.value;
+    }
+    const waitedMs = steps * kAutonLoopMs;
+    if (m.liftLevel() > kTallSettleAboveLevel && waitedMs < kTallSettleMs) yield* a.delay(kTallSettleMs - waitedMs);
+    m.countScore();
+    // autons.cpp's extraDipDeg: deeper, and the claw shut until the lift is within 5 deg of it (1s at most)
+    const dipDeg = Math.max(m.liftScoreDeg() - extraDipDeg, 0);
+    m.setLiftDeg(dipDeg);
+    if (extraDipDeg > 0 || !release) {
+      for (let t = 0; m.liftPositionDeg() > dipDeg + 5 && t < 1000; t += kAutonLoopMs) yield* a.delay(kAutonLoopMs);
+    } else {
+      yield* m.waitForLift(kScoreReleaseMs);
+    }
+    if (!release) return; // autons.cpp's release false: keeps hold
     m.setClawClosed(false);
     m.lowerAfterBackOff();
     yield* a.delay(100); // the claw open before backing off

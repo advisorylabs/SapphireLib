@@ -650,3 +650,131 @@ test('a leg onto a goal it scores on gives up its hold after a short stall; othe
   assert.match(text, /runAsync\(\[\] \{ followTrajectory\(kGoalStall, \{\.stallMs = 100\}\); \}\);[\s\S]*waitForMotion\(\);\n\s*scoreOnGoal\(\);/);
   assert.match(text, /followTrajectory\(kGoalStall2, \{\.chain = true\}\);/);
 });
+
+test('a point can wait for the lift: a hold, after its turn, macros::waitForLift() in the C++, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -30, yIn: -40 }] }], 'lift wait');
+  P.setAction(doc, 1, 'lift', { goal: 'alliance', level: 4 });
+  P.setAction(doc, 1, 'turnToDeg', 90);
+  P.setAction(doc, 1, 'waitLift', true);
+  assert.ok(P.isHold(doc.waypoints[1]));
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['lift ALLIANCE L4', 'turn to 90°', 'wait for lift']);
+  const text = P.toCpp(doc);
+  // the turn settles before the wait (not chained into the leg after it), then the robot drives on
+  assert.match(text, /turnTo\(90\);\n    macros::waitForLift\(1500\);\n    followTrajectory\(kLiftWait2\);/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].waypoints[1].waitLift, true);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+  P.setAction(doc, 1, 'waitLift', false);
+  assert.equal(doc.waypoints[1].waitLift, undefined);
+});
+
+test('a point can wait for its half turns: a hold, halfturn::waitForTurn() after them, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 90 }, { xIn: -24, yIn: -60 },
+    { xIn: 0, yIn: -60 }] }], 'toggle wait');
+  P.setAction(doc, 1, 'halfTurns', 6);
+  P.setAction(doc, 1, 'waitHalfTurns', true);
+  assert.ok(P.isHold(doc.waypoints[1]));
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['6 half turns, waited for']);
+  const text = P.toCpp(doc);
+  // half a second a half turn and half a second more, standing at the point
+  assert.match(text, /halfturn::turn\(6\);\n    waitForMotion\(\);\n    halfturn::waitForTurn\(3500\);\n    followTrajectory\(kToggleWait2\);/);
+  assert.equal(P.toCpp(P.parseCppAll(text).docs[0]), text);
+  // no half turns, nothing to wait for
+  P.setAction(doc, 1, 'halfTurns', 0);
+  assert.equal(doc.waypoints[1].waitHalfTurns, undefined);
+  assert.ok(!P.isHold(doc.waypoints[1]));
+});
+
+test('a turn can settle instead of chaining into the leg after it, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -30, yIn: -40 }] }], 'turn settle');
+  P.setAction(doc, 1, 'turnToDeg', 90);
+  P.setAction(doc, 1, 'turnMinVolts', 2);
+  assert.match(P.toCpp(doc), /turnTo\(90, \{\.chain = true, \.minVolts = 2\}\);/);
+  P.setAction(doc, 1, 'turnSettle', true);
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['turn to 90° at 2V+, settled']);
+  const text = P.toCpp(doc);
+  assert.match(text, /turnTo\(90, \{\.minVolts = 2\}\);\n    followTrajectory\(kTurnSettle2\);/);
+  assert.match(text, /followTrajectory\(kTurnSettle, \{\.chain = true\}\);\n    turnTo\(90/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].waypoints[1].turnSettle, true);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+  P.setAction(doc, 1, 'turnToDeg', null);
+  assert.equal(doc.waypoints[1].turnSettle, undefined);
+});
+
+test('a turn point can be reached: the leg into it hands over within 0.5in, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -30, yIn: -40 }] }], 'turn reach');
+  P.setAction(doc, 1, 'turnToDeg', 90);
+  P.setAction(doc, 1, 'turnReach', true);
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['turn to 90°, reached']);
+  const text = P.toCpp(doc);
+  assert.match(text, /followTrajectory\(kTurnReach, \{\.chain = true, \.chainErrorIn = 0\.5\}\);\n    turnTo\(90, \{\.chain = true\}\);/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].waypoints[1].turnReach, true);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+  P.setAction(doc, 1, 'turnToDeg', null);
+  assert.equal(doc.waypoints[1].turnReach, undefined);
+});
+
+test('a point can grab at the end: a hold, macros::grabNow() first, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -57, headingDeg: 266 }, { xIn: -61.5, yIn: -58 },
+    { xIn: -48, yIn: -57 }] }], 'grab end');
+  P.setAction(doc, 1, 'grabAtEnd', true);
+  assert.ok(P.isHold(doc.waypoints[1]));
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['grab at end']);
+  const text = P.toCpp(doc);
+  assert.match(text, /followTrajectory\(kGrabEnd\);\n    macros::grabNow\(\);\n    followTrajectory\(kGrabEnd2\);/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].waypoints[1].grabAtEnd, true);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+});
+
+test('a document can start every leg from the robot: .startFromRobotIn on each, read back whole', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -30, yIn: -40 }] }], 'from robot');
+  P.setAction(doc, 1, 'turnToDeg', 90);
+  doc.fromRobot = true;
+  const text = P.toCpp(doc);
+  assert.match(text, /followTrajectory\(kFromRobot, \{\.chain = true, \.startFromRobotIn = 6\}\);/);
+  assert.match(text, /followTrajectory\(kFromRobot2, \{\.startFromRobotIn = 6\}\);/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].fromRobot, true);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+});
+
+test('a score can dip deeper: scoreOnGoal(deg), read back whole, cleared with the score', () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -48, yIn: -55 }] }], 'deep dip');
+  P.setAction(doc, 1, 'score', true);
+  P.setAction(doc, 1, 'scoreDipDeg', 20);
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['score, 20° deeper']);
+  const text = P.toCpp(doc);
+  assert.match(text, /\n    scoreOnGoal\(20\);\n/);
+  const parsed = P.parseCppAll(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(parsed.docs[0].waypoints[1].scoreDipDeg, 20);
+  assert.equal(P.toCpp(parsed.docs[0]), text);
+  P.setAction(doc, 1, 'scoreHold', true);
+  assert.deepEqual(P.actionLabels(doc.waypoints[1]), ['score, 20° deeper, held']);
+  assert.match(P.toCpp(doc), /\n    scoreOnGoal\(20, false\);\n/);
+  P.setAction(doc, 1, 'score', false);
+  assert.equal(doc.waypoints[1].scoreDipDeg, undefined);
+  assert.equal(doc.waypoints[1].scoreHold, undefined);
+});
+
+test("a point's lift comes before its autoClaw, so it can't cancel the grab's lift (SL000278)", () => {
+  const doc = P.fromSections([{ waypoints: [{ xIn: -48, yIn: -60, headingDeg: 0 }, { xIn: -48, yIn: -40 },
+    { xIn: -48, yIn: -55 }] }], 'lift first');
+  P.setAction(doc, 1, 'lift', { goal: 'alliance', level: 0 });
+  P.setAction(doc, 1, 'autoClaw', 'on');
+  const text = P.toCpp(doc);
+  assert.ok(text.indexOf('setLiftLevel(macros::Goal::alliance, 0)') < text.indexOf('setAutoClaw(true)'), text);
+});

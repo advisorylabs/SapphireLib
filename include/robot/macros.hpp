@@ -271,7 +271,13 @@ void grabPreload();
 /// does, so the motions after it are full speed again; the claw opening
 /// before then keeps it on. It also turns off with setAutoClaw(false), when
 /// autonomous ends, when the routine returns, and on driver control's first
-/// update(), which has the claw from then on.
+/// update(), which has the claw from then on. Without a grab it gives up once
+/// the robot has driven 3 in forward since it turned on and then backed 3 in
+/// off the furthest it got (vertical tracking wheel): the trip in is over, so
+/// it doesn't shut on the goal's own stack on the way to score, and a
+/// liftOnGrab() waiting on it is dropped (auto_claw_missed event; the score
+/// after it counts empty, see countScore()). While it's on, its task logs the
+/// claw sensor in "mech" every 10ms, as update() does in driver control.
 ///
 ///   macros::setLiftLevel(macros::Goal::alliance, 0); // down to pick it up
 ///   macros::setAutoClaw(true);                        // slow, and grab it
@@ -336,6 +342,16 @@ void setLiftDeg(double deg);
 ///   macros::liftOnGrab(macros::Goal::alliance, 4, 6);  // loader: 6in out
 void liftOnGrab(Goal goal, int level, double clearIn = 0.0);
 
+/// liftOnGrab() to a height of the routine's own, `deg` motor degrees up from
+/// the bottom switch, for a score between levels: the lift counts as the
+/// goal's first level at or above it (liftLevel(): 600 on ALLIANCE is L4, so
+/// scoreOnGoal() settles as for L4), and the score's dip (liftScoreDeg()) goes
+/// from `deg` toward the level below. countScore()'s empty scores don't lower
+/// it. Logged as lift_on_grab and lift_deg events.
+///
+///   macros::liftOnGrabDeg(macros::Goal::alliance, 600, 6); // between L3, L4
+void liftOnGrabDeg(Goal goal, double deg, double clearIn = 0.0);
+
 /// After a routine's score: the lift down to the bottom once the robot has
 /// backed 3 in off the goal (by the vertical tracking wheel), as R2's score
 /// does, instead of waiting for a later setLiftLevel(). Lowering with the open
@@ -353,12 +369,43 @@ double liftLevelDeg();
 /// past it. At the bottom, the bottom. For setLiftDeg().
 double liftScoreDeg();
 
+/// Where the lift is now, in motor degrees up from the bottom switch.
+double liftPositionDeg();
+
 /// Waits until the lift is within 15 motor degrees of where setLiftLevel()
 /// or setLiftDeg() last sent it, has stopped within 30 (150ms still: a stack's
 /// weight holds it short), or `timeoutMs` runs out (0 for no limit,
 /// never in a match). Returns whether it got there: false if it's held up,
 /// or every lift motor is unplugged. Blocks, so autonomous only.
 bool waitForLift(std::uint32_t timeoutMs);
+
+/// The level the last setLiftLevel() (or liftOnGrab()'s lift) picked, by the
+/// controller's numbers: 0 the bottom.
+int liftLevel();
+
+/// Shuts the claw now if it's open, as setAutoClaw()'s grab does: a
+/// liftOnGrab() waiting goes on from here, the grab's check runs (countScore()),
+/// and the Pin goes up off the floor. For the end of a run-in to a loader,
+/// before backing out, when autoClaw may not have fired (the Pin beside the
+/// claw's sensor, or reading too far): autoClaw can still grab before this.
+/// Returns whether it closed the claw (false: already shut). Logged as an
+/// auto_claw,forced event.
+///
+///   waitForMotion();     // in at the loader
+///   macros::grabNow();   // shut whatever autoClaw did
+bool grabNow();
+
+/// For a routine's score, before the claw opens: whether it carries a Pin.
+/// Each autonomous grab is checked once the robot has driven 6 in from where
+/// it grabbed (vertical tracking wheel, either way): pulled out of a loader,
+/// or carried off the floor, the claw sensor still sees it. An open claw (no
+/// grab) carries nothing; the preload, never checked, counts as carried. A
+/// score without a Pin adds nothing to the stack, so until a level of 1 or
+/// another goal is asked for, setLiftLevel() and liftOnGrab() levels above L1
+/// on that goal come down one for each (never below L1), and the next score
+/// goes where this one would have. grabPreload() starts the count again.
+/// Logged as grab_check, score_check and level_drop events (user 2026-12-11).
+bool countScore();
 
 /// How many scores have opened the claw since the program started: the
 /// face winks each time it goes up (screen.cpp). Safe from any task.

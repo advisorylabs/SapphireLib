@@ -436,6 +436,26 @@ void testHoldGivesUpStandingStill() {
     assert(settled.result.reason == ExitReason::settled);
 }
 
+void testPausedPlanGivesUpOnABlockedRobot() {
+    // stopped by a goal partway along, 4in behind the plan (maxLagIn): the plan pauses for it and
+    // never reaches its hold, so it gives up stallMs after the robot stops closing in, not at the
+    // timeout (SL000244's first score). tank_trajectory.test.js has the same case
+    const Trajectory straight =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 48}}}})
+            .trajectory;
+    const double durationMs = straight.durationS() * 1000.0;
+    const auto onPlan = [&](double tS) { return straight.sample(tS).yIn < 12.0; };
+    const TrajectorySample blocked{.xIn = 0, .yIn = 12, .headingDeg = 0};
+    const Fed stalled = feedFollower(straight, onPlan, blocked, 8000);
+    assert(stalled.result.reason == ExitReason::timedOut);
+    assert(stalled.last.paused);
+    assert(!stalled.last.holding);
+    assert(stalled.result.elapsedMs < durationMs);
+    // stallMs 0 waits to the overtime, as before
+    const Fed held = feedFollower(straight, onPlan, blocked, 8000, {.stallMs = 0});
+    expectNear(held.result.elapsedMs, durationMs + 1500, 20, "to the overtime");
+}
+
 void testHoldGivesUpRockingOnAGoal() {
     // pressed on a goal, odometry rocks it +-0.1in at 5 in/s and +-0.5 deg at 10 deg/s (SL000224):
     // a speed test never saw it still. tank_trajectory.test.js has the same case
@@ -518,6 +538,7 @@ int main() {
     testFollowerOnAUnicycle();
     testHoldGivesUpStandingStill();
     testHoldGivesUpRockingOnAGoal();
+    testPausedPlanGivesUpOnABlockedRobot();
     testPlanRunsOnAtAStop();
     testChainedFollowEndsAtThePlansEnd();
     std::printf("tank_trajectory_test: all passed\n");

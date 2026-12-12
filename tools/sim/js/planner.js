@@ -260,7 +260,8 @@
         case 'halfTurn': preview.halfTurns += step.count; break;
         case 'follow': {
           const sections = routine.legs[step.leg];
-          const config = Object.assign(step.chain ? { chain: true } : {}, step.stallMs ? { stallMs: step.stallMs } : {});
+          const config = Object.assign(step.chain ? { chain: true } : {}, step.stallMs ? { stallMs: step.stallMs } : {},
+            step.chainErrorIn ? { chainErrorIn: step.chainErrorIn } : {}, step.fromRobotIn ? { startFromRobotIn: step.fromRobotIn } : {});
           if (step.async) a.runAsync(function* () { yield* a.followTrajectory(sections, config); });
           else yield* a.followTrajectory(sections, config);
           break;
@@ -269,7 +270,9 @@
         case 'waitPoint': if (!(yield* a.waitUntilWaypoint(step.local))) return; break;
         case 'waitMotion': yield* a.waitForMotion(); break;
         case 'turn': yield* a.turnTo(step.headingDeg, { chain: !!step.chain, minVolts: step.minVolts || 0 }); break;
-        case 'score': yield* SIM.routines.scoreOnGoal(a, m); break;
+        case 'waitLift': yield* m.waitForLift(step.timeoutMs); break;
+        case 'grab': m.grabNow(); break;
+        case 'score': yield* SIM.routines.scoreOnGoal(a, m, step.extraDipDeg || 0, !step.hold); break;
         default: break;
       }
     }

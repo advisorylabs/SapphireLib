@@ -418,3 +418,20 @@ test('the simulated tank keeps moving out of a chained follow into the turn afte
   close(wrap(sim.world.truth.headingDeg - 90), 0, 2.5, 'turned');
   close(sim.world.truth.yIn, -24, 1.5, 'stopped near the point');
 });
+
+test('a tank\'s plan paused for a blocked robot gives up once it stops closing in, not at the timeout', () => {
+  // stopped by a goal partway along, 4in behind the plan (maxLagIn): the plan waits and never
+  // reaches its hold (SL000244's first score). tank_trajectory_test.cpp has the same case
+  const straight = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 48 }] }]).trajectory;
+  const durationMs = straight.durationS() * 1000;
+  const onPlan = (tS) => straight.sample(tS).yIn < 12;
+  const blocked = { xIn: 0, yIn: 12, headingDeg: 0 };
+  const stalled = feedFollower(straight, { onPlan, stuck: blocked });
+  assert.equal(stalled.result.reason, 'timeout');
+  const last = stalled.ticks[stalled.ticks.length - 1];
+  assert.ok(last.paused && !last.holding, 'paused short of the hold');
+  assert.ok(stalled.result.elapsedMs < durationMs, `${stalled.result.elapsedMs} < ${durationMs}`);
+  // stallMs 0 waits to the overtime, as before
+  const held = feedFollower(straight, { onPlan, stuck: blocked, config: { stallMs: 0 } });
+  close(held.result.elapsedMs, durationMs + 1500, 20, 'to the overtime');
+});
