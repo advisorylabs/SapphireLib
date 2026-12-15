@@ -261,8 +261,24 @@ void initDevices() {
     // routine (SL000066, about 13in by the third Pin), and the old 8in cap
     // then threw out the very reset meant to fix it. Only a reading no drift
     // could explain is skipped, so keep a game element out of the beam.
+    //
+    // Autonomous's turns in place (turnTo(), turnToPoint()) run on a plan (2026-12-15): up to 360
+    // deg/s, speeding up and slowing down at 1500 deg/s^2, on the turn model's feedforward with the
+    // turn PID correcting, then the usual hold. The models say 3200 deg/s^2 at 10V from rest, but
+    // the tank sped up about half as fast as its models on the bench (SL000117-123), so 1500
+    // leaves it headroom. The lead is Auto-Tune's 21ms Turn delay. Simulator (the robot's turn
+    // model): 90 deg settles in 0.63s (0.72 on the PID), 175 in 0.87 (0.91), 45 in 0.48 (0.57), at
+    // most 0.3 deg past. Unchecked on the robot: compare each turnToHeading start's profile_ms with
+    // its end's ms. If a turn lags its plan, lower the accel; turnProfile.enabled = false is the
+    // PID. The PID page and Auto-Tune still turn on the PID alone.
     sapphirelib::auton::use(chassis, odometry(), &localizer(),
-                            {.wallReset = {.cornerMarginIn = 16.0, .maxJumpIn = 60.0}});
+                            {.wallReset = {.cornerMarginIn = 16.0, .maxJumpIn = 60.0},
+                             .turnProfile = {.enabled = true,
+                                             .voltageBudget = 10.0,
+                                             .maxVelocityDegPerS = 360.0,
+                                             .maxAccelDegPerS2 = 1500.0,
+                                             .maxDecelDegPerS2 = 1500.0,
+                                             .feedforwardLeadS = 0.021}});
 
     // Lift and claw driver macros, see macros.hpp. Zeroes the lift's
     // encoders here, and driver control zeroes them again on every press of

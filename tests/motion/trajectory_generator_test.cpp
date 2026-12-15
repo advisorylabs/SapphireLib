@@ -241,6 +241,38 @@ void testEverySampleStaysWithinItsConstraints() {
     }
 }
 
+void testBrakesHarderThanItSpeedsUp() {
+    // a straight 60in, speeding up at 120in/s^2 at most: braking at 200 stops sooner, and neither
+    // cap is crossed (a step's acceleration is the average over it, so to within a hair)
+    const auto straight = [](double decel) {
+        return plan(
+            {{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0}, {.xIn = 0, .yIn = 60}},
+              .constraints = {.forward = {.maxAcceleration = 120.0, .maxDeceleration = decel}}}});
+    };
+    const Trajectory same = straight(0.0);
+    const Trajectory harder = straight(200.0);
+    double fastestUp = 0.0;
+    double hardestDown = 0.0;
+    for (const TrajectorySample& s : harder.samples()) {
+        fastestUp = std::fmax(fastestUp, s.forwardAccelInPerS2);
+        hardestDown = std::fmax(hardestDown, -s.forwardAccelInPerS2);
+    }
+    assert(fastestUp <= 120.0 + 1e-6 && fastestUp > 119.0);
+    assert(hardestDown <= 200.0 + 1e-6 && hardestDown > 199.0);
+    for (const TrajectorySample& s : same.samples()) {
+        assert(std::fabs(s.forwardAccelInPerS2) <= 120.0 + 1e-6);
+    }
+    // the same start, a shorter stop: 0.5 * v (1/120 - 1/200) seconds sooner at the same top speed
+    const double top = same.samples()[same.samples().size() / 2].speedInPerS;
+    expectNear(same.durationS() - harder.durationS(), 0.5 * top * (1.0 / 120.0 - 1.0 / 200.0), 0.01,
+               "time saved braking harder");
+    // and backing up brakes by the same caps: the axis slows, whatever its sign
+    const Trajectory back =
+        plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 180}, {.xIn = 0, .yIn = 60}},
+               .constraints = {.forward = {.maxAcceleration = 120.0, .maxDeceleration = 200.0}}}});
+    expectNear(back.durationS(), harder.durationS(), 1e-9, "backing up");
+}
+
 void testCornersAreSlower() {
     // a tight 90 degree bend in the middle of 96in of straights
     const Trajectory t = plan({{.waypoints = {{.xIn = 0, .yIn = 0, .headingDeg = 0},
@@ -561,6 +593,7 @@ int main() {
     testStrafingIsSlowerByTheStrafeModel();
     testEverySampleStaysWithinItsConstraints();
     testCornersAreSlower();
+    testBrakesHarderThanItSpeedsUp();
     testSectionsChangeLimitsAndStop();
     testSampleInterpolates();
     testRejections();

@@ -8,6 +8,7 @@
  *   samplePath()               src/sapphirelib/motion/trajectory_path.cpp
  *   generateTrajectory(),
  *   voltageAccelRange()        src/sapphirelib/motion/trajectory_generator.cpp
+ *   TurnProfile                src/sapphirelib/motion/turn_profile.cpp
  *   Trajectory                 src/sapphirelib/motion/trajectory.cpp
  *   frictionVolts(), holonomicFeedforward(), rotateAxisMotion(),
  *   trajectoryFeedforward()    src/sapphirelib/motion/holonomic_feedforward.cpp
@@ -15,7 +16,7 @@
  * Shapes follow the C++ structs, with plain objects: a waypoint is
  * { xIn, yIn, headingDeg } (headingDeg left out or null for none), a section
  * { waypoints, constraints, stopAtEnd }, constraints { voltageBudget,
- * forward, strafe, turn } with each axis { maxVelocity, maxAcceleration },
+ * forward, strafe, turn } with each axis { maxVelocity, maxAcceleration, maxDeceleration },
  * and models { forward, strafe, turn } with each { kS, kV, kA }.
  *
  * tests/motion/trajectory_*_test.cpp and test/trajectory.test.js share golden
@@ -47,6 +48,116 @@
   const kArcStepIn = 0.05;
 
   // trajectory_generator.cpp
+  // --- motion::TurnProfile (src/sapphirelib/motion/turn_profile.cpp) ---
+
+  /** TurnProfileConfig's defaults, over what's given: { enabled, voltageBudget, maxVelocityDegPerS, maxAccelDegPerS2, maxDecelDegPerS2, feedforwardLeadS }. */
+  function turnProfileConfig(c = {}) {
+    return {
+      enabled: !!c.enabled,
+      voltageBudget: c.voltageBudget === undefined ? 10.0 : c.voltageBudget,
+      maxVelocityDegPerS: c.maxVelocityDegPerS || 0.0,
+      maxAccelDegPerS2: c.maxAccelDegPerS2 || 0.0,
+      maxDecelDegPerS2: c.maxDecelDegPerS2 || 0.0,
+      feedforwardLeadS: c.feedforwardLeadS || 0.0,
+    };
+  }
+
+  // the plan's step, and the most steps however far the turn
+  const kTurnStepDeg = 0.5;
+  const kTurnMaxSteps = 2000;
+
+  /**
+   * A turn's plan from rest to rest, the fastest the turn model ({ kS, kV, kA }) and the config
+   * allow: distanceDeg positive clockwise. ok false for an invalid model or a budget no more than kS.
+   */
+  class TurnProfile {
+    constructor(distanceDeg, model, config) {
+      config = turnProfileConfig(config);
+      this.ok = false;
+      this.sign = 1.0;
+      this.angle = [];
+      this.speed = [];
+      this.time = [];
+      const budget = Math.min(config.voltageBudget, 12.0);
+      if (!modelValid(model) || !(budget > model.kS) || !Number.isFinite(distanceDeg)) return;
+      this.sign = distanceDeg < 0.0 ? -1.0 : 1.0;
+      const total = Math.abs(distanceDeg);
+      let top = modelMaxVelocity(model, budget);
+      if (config.maxVelocityDegPerS > 0.0) top = Math.min(top, config.maxVelocityDegPerS);
+      const accelAt = (w) => {
+        const a = (budget - model.kS - model.kV * w) / model.kA;
+        return config.maxAccelDegPerS2 > 0.0 ? Math.min(a, config.maxAccelDegPerS2) : a;
+      };
+      const decelCap = config.maxDecelDegPerS2 > 0.0 ? config.maxDecelDegPerS2 : config.maxAccelDegPerS2;
+      const decelAt = (w) => {
+        const d = (budget + model.kS + model.kV * w) / model.kA;
+        return decelCap > 0.0 ? Math.min(d, decelCap) : d;
+      };
+      const steps = Math.min(Math.max(Math.ceil(total / kTurnStepDeg), 1), kTurnMaxSteps);
+      const ds = total / steps;
+      const angle = [];
+      for (let k = 0; k <= steps; ++k) angle.push(ds * k);
+      const speed = new Array(steps + 1).fill(0.0);
+      const time = new Array(steps + 1).fill(0.0);
+      for (let k = 0; k < steps; ++k) {
+        const w = speed[k];
+        const start = accelAt(w);
+        const predicted = Math.min(top, Math.sqrt(Math.max(0.0, w * w + 2.0 * start * ds)));
+        const a = Math.min(start, 0.5 * (start + accelAt(predicted)));
+        speed[k + 1] = Math.min(top, Math.sqrt(Math.max(w * w, w * w + 2.0 * a * ds)));
+      }
+      speed[steps] = 0.0;
+      for (let k = steps - 1; k >= 0; --k) {
+        const w = speed[k + 1];
+        speed[k] = Math.min(speed[k], Math.sqrt(w * w + 2.0 * decelAt(w) * ds));
+      }
+      speed[0] = 0.0;
+      if (total > 0.0) {
+        for (let k = 0; k < steps; ++k) {
+          const sum = speed[k] + speed[k + 1];
+          if (!(sum > 0.0)) return;
+          time[k + 1] = time[k] + 2.0 * ds / sum;
+        }
+      }
+      this.angle = angle;
+      this.speed = speed;
+      this.time = time;
+      this.ok = true;
+    }
+
+    durationS() { return this.ok ? this.time[this.time.length - 1] : 0.0; }
+
+    distanceDeg() { return this.ok ? this.sign * this.angle[this.angle.length - 1] : 0.0; }
+
+    stepAccel(k) {
+      const ds = this.angle[k + 1] - this.angle[k];
+      return ds > 0.0 ? (this.speed[k + 1] ** 2 - this.speed[k] ** 2) / (2.0 * ds) : 0.0;
+    }
+
+    /** { angleDeg, velocityDegPerS, accelDegPerS2 } at tS seconds, signed the way it turns. */
+    at(tS) {
+      if (!this.ok || this.angle.length < 2) return { angleDeg: 0.0, velocityDegPerS: 0.0, accelDegPerS2: 0.0 };
+      if (!(tS > 0.0)) return { angleDeg: 0.0, velocityDegPerS: 0.0, accelDegPerS2: this.sign * this.stepAccel(0) };
+      const end = this.time[this.time.length - 1];
+      if (tS >= end) return { angleDeg: this.sign * this.angle[this.angle.length - 1], velocityDegPerS: 0.0, accelDegPerS2: 0.0 };
+      // the last step starting at or before tS
+      let lo = 0;
+      let hi = this.time.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (this.time[mid] <= tS) lo = mid;
+        else hi = mid;
+      }
+      const a = this.stepAccel(lo);
+      const tau = tS - this.time[lo];
+      return {
+        angleDeg: this.sign * (this.angle[lo] + this.speed[lo] * tau + 0.5 * a * tau * tau),
+        velocityDegPerS: this.sign * (this.speed[lo] + a * tau),
+        accelDegPerS2: this.sign * a,
+      };
+    }
+  }
+
   const kTiny = 1e-12;
   const kBisectionSteps = 40;
   const kMaxVolts = 12.0;
@@ -68,7 +179,8 @@
   // --- Defaults (trajectory_config.hpp) -------------------------------------------------------
 
   function axisLimits(a = {}) {
-    return { maxVelocity: a.maxVelocity || 0.0, maxAcceleration: a.maxAcceleration || 0.0 };
+    return { maxVelocity: a.maxVelocity || 0.0, maxAcceleration: a.maxAcceleration || 0.0,
+      maxDeceleration: a.maxDeceleration || 0.0 };
   }
 
   function trajectoryConstraints(c = {}) {
@@ -727,15 +839,19 @@
     for (const constraints of [point.constraints, point.nextConstraints]) {
       if (!constraints) continue;
       for (let i = 0; i < 3; ++i) {
-        const cap = constraints[AXES[i]].maxAcceleration;
-        if (!(cap > 0.0)) continue;
+        const limits = constraints[AXES[i]];
+        const accelCap = limits.maxAcceleration;
+        const decelCap = limits.maxDeceleration > 0.0 ? limits.maxDeceleration : limits.maxAcceleration;
         const turning = v * v * point.h[i];
         if (Math.abs(point.g[i]) > kTiny) {
-          const a1 = (-cap - turning) / point.g[i];
-          const a2 = (cap - turning) / point.g[i];
-          lo = Math.max(lo, Math.min(a1, a2));
-          hi = Math.min(hi, Math.max(a1, a2));
-        } else if (Math.abs(turning) > cap) {
+          // the axis moves at v * g, so along g's sign it speeds up and against it slows down:
+          // a * |g| + turning * sign(g) within [-decelCap, accelCap]
+          const along = point.g[i] > 0.0 ? turning : -turning;
+          const size = Math.abs(point.g[i]);
+          if (decelCap > 0.0) lo = Math.max(lo, (-decelCap - along) / size);
+          if (accelCap > 0.0) hi = Math.min(hi, (accelCap - along) / size);
+        } else if (accelCap > 0.0 && Math.abs(turning) > accelCap) {
+          // still on this axis, so whatever it does speeds it up
           return { ok: false, lo, hi };
         }
       }
@@ -1157,6 +1273,8 @@
 
   return {
     DirectedTurn,
+    turnProfileConfig,
+    TurnProfile,
     endsMoving,
     continuesFrom,
     kTrajectorySampleSpacingIn,

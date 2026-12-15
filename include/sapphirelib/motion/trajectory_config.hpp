@@ -34,12 +34,29 @@ struct TrajectoryWaypoint {
  *
  * Forward and strafe in inches, turn in degrees. 0 leaves the axis limited only by the voltage
  * budget and its measured model
+ *
+ * @b Example
+ * @code {.cpp}
+ * // speeds up at 120in/s^2 but brakes at 160: braking has friction on its side
+ * sapphirelib::motion::AxisLimits forward{.maxAcceleration = 120, .maxDeceleration = 160};
+ * @endcode
  */
 struct AxisLimits {
     /** top speed, in units per second. 0 for no cap */
     double maxVelocity = 0.0;
-    /** top acceleration (and deceleration), in units per second squared. 0 for no cap */
+    /**
+     * top acceleration, in units per second squared: speeding up, and slowing down too unless
+     * maxDeceleration says otherwise. 0 for no cap
+     */
     double maxAcceleration = 0.0;
+    /**
+     * top deceleration (slowing the axis down), in units per second squared, where it differs
+     * from maxAcceleration. A drive's speeding up is held back by the motors' current limit;
+     * braking is too, but friction helps it, so a stop can be planned harder than a start, and
+     * every stop a plan makes gets shorter. Too hard rocks a tall robot forward. 0 (the default)
+     * brakes at maxAcceleration
+     */
+    double maxDeceleration = 0.0;
 };
 
 /**

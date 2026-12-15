@@ -167,6 +167,21 @@ test('the voltage budget holds at every sample, with every cap', () => {
   }
 });
 
+test('a top brake: stops planned harder than starts, each cap held, forward or backing up', () => {
+  const straight = (decel, headingDeg = 0) => plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg }, { xIn: 0, yIn: 60 }],
+    constraints: { forward: { maxAcceleration: 120, maxDeceleration: decel } } }]);
+  const same = straight(0);
+  const harder = straight(200);
+  const up = Math.max(...harder.samples.map((s) => s.forwardAccelInPerS2));
+  const down = Math.max(...harder.samples.map((s) => -s.forwardAccelInPerS2));
+  assert.ok(up <= 120 + 1e-6 && up > 119, `speeds up at ${up}`);
+  assert.ok(down <= 200 + 1e-6 && down > 199, `brakes at ${down}`);
+  assert.ok(same.samples.every((s) => Math.abs(s.forwardAccelInPerS2) <= 120 + 1e-6));
+  const top = same.samples[Math.floor(same.samples.length / 2)].speedInPerS;
+  assert.ok(Math.abs(same.durationS() - harder.durationS() - 0.5 * top * (1 / 120 - 1 / 200)) < 0.01);
+  assert.ok(Math.abs(straight(200, 180).durationS() - harder.durationS()) < 1e-9, 'backing up the same');
+});
+
 test('strafing is slower than driving forward, by the strafe model', () => {
   const forward = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 120 }] }]);
   const sideways = plan([{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 90 }, { xIn: 0, yIn: 120 }] }]);
@@ -203,4 +218,31 @@ test('rejections say why', () => {
     MODELS);
   assert.equal(r.error, 'section 1 has no waypoints');
   assert.ok(r.trajectory.empty());
+});
+
+// --- motion::TurnProfile (turn_profile.cpp), shared with tests/motion/turn_profile_test.cpp ---
+
+const ROBOT_TURN = { kS: 1.207, kV: 0.01855, kA: 0.00271 };
+const ROBOT_TURN_LIMITS = { enabled: true, voltageBudget: 10, maxVelocityDegPerS: 360, maxAccelDegPerS2: 1500, maxDecelDegPerS2: 1500 };
+
+test('a turn profile: the C++ golden 90 degrees, within its limits, mirrored the other way', () => {
+  const turn = new T.TurnProfile(90, ROBOT_TURN, ROBOT_TURN_LIMITS);
+  assert.ok(turn.ok);
+  const near = (a, b, tol, label) => assert.ok(Math.abs(a - b) <= tol, `${label}: ${a} vs ${b}`);
+  near(turn.durationS(), 0.492071385889, 1e-9, 'duration');
+  near(turn.at(0.2).angleDeg, 29.955516696152, 1e-9, 'angle at 0.2s');
+  near(turn.at(0.2).velocityDegPerS, 295.652389214263, 1e-9, 'speed at 0.2s');
+  near(turn.at(turn.durationS()).angleDeg, 90, 1e-9, 'on the target');
+  assert.ok(turn.at(0).accelDegPerS2 > 1000, 'speeding up from the first tick');
+  for (let t = 0; t < turn.durationS(); t += 0.002) {
+    const s = turn.at(t);
+    assert.ok(s.velocityDegPerS <= 360 + 1e-6 && Math.abs(s.accelDegPerS2) <= 1500 + 1e-6);
+  }
+  const left = new T.TurnProfile(-90, ROBOT_TURN, ROBOT_TURN_LIMITS);
+  near(left.at(0.3).angleDeg, -turn.at(0.3).angleDeg, 1e-12, 'mirrored');
+  // the caps alone: 0.2 + 0.25 + 0.2 s
+  const light = new T.TurnProfile(90, { kS: 0.1, kV: 0.001, kA: 0.0001 }, { maxVelocityDegPerS: 200, maxAccelDegPerS2: 1000 });
+  near(light.durationS(), 0.65, 0.004, 'trapezoid');
+  assert.ok(!new T.TurnProfile(90, ROBOT_TURN, { voltageBudget: 1 }).ok, 'no budget past kS');
+  assert.ok(!new T.TurnProfile(90, { kS: 0, kV: 0, kA: 0 }, ROBOT_TURN_LIMITS).ok, 'no model');
 });

@@ -28,9 +28,9 @@ inline constexpr std::uint32_t kMatchDriverMs = 105000;
 sapphirelib::input::Controller& controller();
 
 /// One tick of driving from the sticks, and the controller screen's line 1
-/// (DRIVE, or PRACTICE: SLOW while practice mode cuts the power). opcontrol() skips it while the auto cycle (A, see
-/// autocycle.hpp) or a GUI routine (see screenBusy()) is driving the chassis,
-/// so the two never fight over the motors.
+/// (DRIVE, or PRACTICE: SLOW while practice mode cuts the power). opcontrol() skips it while the
+/// auto cycle (B, see autocycle.hpp) or a GUI routine (see screenBusy()) is driving the chassis, so
+/// the two never fight over the motors.
 ///
 /// Split arcade: left stick Y drives forward and back, right stick X turns.
 ///   - Let go, the drive coasts: each tick sets the motors back to coast,
@@ -66,7 +66,8 @@ bool practiceMode();
 ///     and not at all if the other went down while they were held, so X+UP
 ///     never touches the LEDs.
 ///
-/// A alone, the auto cycle, is autocycle::update()'s (robot/autocycle.hpp).
+/// B, the auto cycle, is autocycle::update()'s (robot/autocycle.hpp); A and Y
+/// turn the toggles (robot/half_turn.hpp).
 void shortcuts(sapphirelib::input::Controller& controller);
 
 } // namespace robot

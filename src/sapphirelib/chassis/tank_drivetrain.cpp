@@ -308,15 +308,35 @@ motion::MotionResult TankDrivetrain::driveDistance(double inches, ExitConditions
 
 motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitConditions exit,
                                                    motion::TurnDirection direction) {
+    return turnToHeading(headingDeg, exit, direction, motion::TurnProfileConfig{});
+}
+
+motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitConditions exit,
+                                                   motion::TurnDirection direction,
+                                                   const motion::TurnProfileConfig& profile) {
+    motion::DirectedTurn turn(headingDeg, imu_.getHeadingDeg(), direction);
+    // the plan, from the error at the start: how far, and which way, the turn goes
+    const double startErrorDeg = turn.errorDeg(imu_.getHeadingDeg());
+    const MotorFeedforward turnModel = axisModels().turn;
+    std::optional<motion::TurnProfile> plan;
+    if (profile.enabled) {
+        motion::TurnProfileConfig limits = profile;
+        limits.voltageBudget = std::min(limits.voltageBudget, exit.maxVolts);
+        motion::TurnProfile planned(startErrorDeg, turnModel, limits);
+        if (planned.ok()) plan = std::move(planned);
+    }
+    const double planS = plan ? plan->durationS() : 0.0;
+
     telemetry::event("motion",
                      "start,turnToHeading,target_deg=%.3f,threshold=%.3f,settle_ms=%u,"
-                     "timeout_ms=%u",
+                     "timeout_ms=%u,profile_ms=%u",
                      headingDeg, exit.errorThreshold, static_cast<unsigned>(exit.settleTimeMs),
-                     static_cast<unsigned>(exit.timeoutMs));
+                     static_cast<unsigned>(exit.timeoutMs),
+                     static_cast<unsigned>(std::lround(planS * 1000.0)));
 
     const CompetitionWatch watch;
     turnPID_.reset();
-    motion::DirectedTurn turn(headingDeg, imu_.getHeadingDeg(), direction);
+    const std::uint32_t startMs = pros::millis();
 
     motion::ExitTracker tracker(settleMs(exit), exit.timeoutMs, pros::millis());
     motion::ExitReason reason = motion::ExitReason::running;
@@ -328,14 +348,30 @@ motion::MotionResult TankDrivetrain::turnToHeading(double headingDeg, ExitCondit
 
     while (true) {
         const double error = turn.errorDeg(imu_.getHeadingDeg());
-        // on into the threshold, see kTurnFloorReach
-        reached = pushFloorReached(reached, error, kTurnFloorReach * exit.errorThreshold);
+        const double elapsedS = static_cast<double>(pros::millis() - startMs) / 1000.0;
 
-        // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target and 0
-        // as the measurement. derivativeOnMeasurement must stay false for this
-        const double output = keepSpeed(
-            withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached), error,
-            exit.minVolts, everReached);
+        double output = 0.0;
+        if (plan && elapsedS < planS) {
+            // on the plan: its feedforward, plus the PID on how far the robot is off it (the error
+            // to where the plan is now, which becomes the error to the target as the plan ends,
+            // so the PID carries straight on into the hold)
+            const motion::TurnProfileState ref = plan->at(elapsedS);
+            // wrapped: a turn of about 180 degrees that starts the other way flips its error
+            // across +-180, and unwrapped that read as 355 degrees off the plan
+            const double offPlan = wrapDegrees180(error - (startErrorDeg - ref.angleDeg));
+            const motion::TurnProfileState ahead = plan->at(elapsedS + profile.feedforwardLeadS);
+            output = turnModel.volts(ahead.velocityDegPerS, ahead.accelDegPerS2) +
+                     turnPID_.update(offPlan, 0.0);
+        } else {
+            // on into the threshold, see kTurnFloorReach
+            reached = pushFloorReached(reached, error, kTurnFloorReach * exit.errorThreshold);
+
+            // the PID doesn't know heading wraps at 360, so pass the wrapped error as the target
+            // and 0 as the measurement. derivativeOnMeasurement must stay false for this
+            output = keepSpeed(
+                withPushFloor(turnPID_.update(error, 0.0), error, config_.minTurnVolts, reached),
+                error, exit.minVolts, everReached);
+        }
         everReached = everReached || std::fabs(error) <= exit.errorThreshold;
 
         const SideVolts sides = capSides(output, -output, exit.maxVolts);

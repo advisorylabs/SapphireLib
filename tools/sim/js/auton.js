@@ -41,6 +41,10 @@
   const kChainExitDeg = 5.0;
   // a sensor counts as facing a side within this many degrees of it
   const kFacingToleranceDeg = 45.0;
+  // devices.cpp's auton::Settings::turnProfile, which create() takes unless told otherwise, so the
+  // simulator's routines turn as the robot's do. { enabled: false } is the library's default
+  const kRobotTurnProfile = { enabled: true, voltageBudget: 10.0, maxVelocityDegPerS: 360.0,
+    maxAccelDegPerS2: 1500.0, maxDecelDegPerS2: 1500.0, feedforwardLeadS: 0.021 };
 
   /** auton.hpp's Options: { timeoutMs, maxVolts, chain, exitError, minVolts, reverse }, all optional. */
   function exitFor(options, error, chainError) {
@@ -59,14 +63,20 @@
   }
 
   /**
-   * One robot's auton functions. `settings` is auton::Settings: { wallReset } (WallResetConfig's
-   * fields, e.g. { cornerMarginIn: 18 }).
+   * One robot's auton functions. `settings` is auton::Settings: { wallReset, turnProfile }
+   * (WallResetConfig's fields, e.g. { cornerMarginIn: 18 }; TurnProfileConfig's, devices.cpp's
+   * kRobotTurnProfile when left out).
    */
   function create(robot, settings = {}) {
     const dt = robot.drivetrain;
     const odometry = robot.odometry;
     const localizer = robot.localizer;
     const wallReset = L.wallResetConfig(settings.wallReset || {});
+    const turnProfile = T.turnProfileConfig(settings.turnProfile === undefined ? kRobotTurnProfile : settings.turnProfile);
+    // auton.cpp's turnTo(): a tank turns on the plan (Settings::turnProfile), a holonomic drive on its PID
+    const turnOn = (headingDeg, exit, direction) => (dt.isTank
+      ? dt.turnToHeading(headingDeg, exit, direction, turnProfile)
+      : dt.turnToHeading(headingDeg, exit, direction));
 
     // runAsync()'s blocks, in order: the running one, and the ones waiting their turn
     let current = null;
@@ -100,10 +110,11 @@
       return { reason: 'aborted', finalError: 0, elapsedMs: 0 };
     }
 
-    // exitFor(), with the speed limit, and Options::minVolts held to it
-    function limitedExit(options, error, chainError) {
+    // exitFor(), with the speed limit (not for a turn in place: speedLimited false), and
+    // Options::minVolts held to it
+    function limitedExit(options, error, chainError, speedLimited = true) {
       const exit = exitFor(options, error, chainError);
-      exit.maxVolts = limitedVolts(exit.maxVolts);
+      if (speedLimited) exit.maxVolts = limitedVolts(exit.maxVolts);
       exit.minVolts = floorVolts(options.minVolts, exit.maxVolts);
       return exit;
     }
@@ -275,14 +286,14 @@
       *turnTo(headingDeg, direction = 'shortest', options = {}) {
         if (typeof direction === 'object') return yield* a.turnTo(headingDeg, 'shortest', direction);
         yield* begin();
-        return yield* dt.turnToHeading(headingDeg, limitedExit(options, kExitDeg, kChainExitDeg), direction);
+        return yield* turnOn(headingDeg, limitedExit(options, kExitDeg, kChainExitDeg, false), direction);
       },
 
       *turnToPoint(xIn, yIn, options = {}) {
         yield* begin();
         const now = odometry.getPose();
         const bearingDeg = L.wrapDegrees360(Math.atan2(xIn - now.xIn, yIn - now.yIn) * 180.0 / Math.PI);
-        return yield* dt.turnToHeading(bearingDeg, limitedExit(options, kExitDeg, kChainExitDeg));
+        return yield* turnOn(bearingDeg, limitedExit(options, kExitDeg, kChainExitDeg, false), 'shortest');
       },
 
       /** On a tank it faces the point as it drives; options.reverse backs onto it. */
@@ -448,5 +459,5 @@
     return a;
   }
 
-  return { create, exitFor, waypoints };
+  return { create, exitFor, waypoints, kRobotTurnProfile };
 });

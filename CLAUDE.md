@@ -51,6 +51,12 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot. The planner's
   half turns at the start get halfturn::waitForTurn(500 per half turn + 500 ms) before driving
   (user 2026-12-09); elsewhere the robot drives on while they turn.
+- A (2026-12-15, user): a tap grabs the toggles with the same motor: full reverse until its current
+  stays at kToggleStallFraction 0.9 of its limit kToggleStallMs 60 (kToggleReverseTimeoutMs 1500),
+  then 20% reverse until the vertical wheel reads 4in forward of where the hold began (or A again),
+  then forward to the next rest (a multiple of 180 ahead). Y cancels it (rest ahead, then Y's own
+  half turn). Events halfturn grab_reverse/grab_hold/grab_release. The auto cycle moved from A to
+  B. Not in the sim; the stall fraction, reverse direction and wheel sign are unchecked.
 - LEDs (2026-12-12, user): Toggle+Brace chained per side on the expander on 17 (left ADI 4+5, right
   7+8), underglow 9 LEDs a side on the brain (right C, left D). leds.cpp builds the strands from
   config.hpp (HITLIB_STUDIO_NO_AUTOWIRE; only the design's animations used). The underglow shows
@@ -361,6 +367,19 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   Goal 2's loop turns (points 32, 34, ~175 deg) minVolts 2 -> 4 (user: slow to turn round);
   below the push floor's 2.5V, 2 did nothing. Unchecked: read their turnToHeading times next log.
 
+## Planned turns (2026-12-15, sim only, unchecked on the robot)
+- Tank turnTo()/turnToPoint() run a TurnProfile (motion/turn_profile.cpp, trajectory.js): fastest
+  under auton Settings::turnProfile's volts and caps on the turn model, its feedforward led by
+  feedforwardLeadS (the motor delay) plus the turn PID on the off-plan error (wrapped: a 178 deg
+  turn knocked past 180 took 1.3s unwrapped, 0.87s now), then the usual PID hold. devices.cpp:
+  10V, 360 deg/s, 1500 deg/s^2 both ways, lead 21ms; sim 90 deg 0.63s (PID 0.72), 175 0.87
+  (0.91), 45 0.48 (0.57). turnToHeading's start event logs profile_ms: compare with its end's ms.
+  auton.js uses the same (kRobotTurnProfile) unless settings say otherwise; the PID page and
+  Auto-Tune still turn on the PID.
+- setSpeedLimit() (autoClaw's 5V) no longer caps turns in place.
+- AxisLimits::maxDeceleration (planner Sections "top brake"): a leg brakes harder than it speeds
+  up; 0 brakes at maxAcceleration. No routine sets it yet.
+
 ## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
 - Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in
   tank_drivetrain.cpp; encoders only without odometry): at the stop the motor encoders rocked
@@ -461,12 +480,6 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
    mclcal's calibration reads the estimate's drift as wheel error, so wheel-scale particles make a
    2.5% wheel read ~3.2% and hide part of the delay: its tests record with them off. Log the
    learned scale (Estimate::wheelScale) and calibrate from that instead.
-
-## Notebook (notebook/build -> SapphireLib_Section_G.pptx, preview/G-*.png)
-- Rebuild: `node notebook/build/experiments.js`, then `python notebook/build/build_section.py`.
-- For judges who don't program. Never mention AI. Sim/desktop data only, labelled as such. Sources
-  in the red box. G-1 to G-16 wording is the user's: don't rewrite it. Ask whether they edited the
-  Google Slides copy before regenerating.
 
 ## V5RC Override (2026-27)
 R18: no 3D-printed parts. R24: at most 12 custom plastic pieces, each up to 4x8x0.070in. Check

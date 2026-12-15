@@ -1585,6 +1585,66 @@
     }
 
     /**
+     * turnToHeading(heading, exit, direction, profile): with an enabled profile
+     * (T.turnProfileConfig()), tank_drivetrain.cpp's planned turn: the turn model's feedforward
+     * along a T.TurnProfile plus the turn PID on how far the robot is off it, then the PID's hold
+     * (push floor and minVolts from the plan's end on). Without one, or without the turn model, the
+     * PID turn. lastTurnPlanS is the plan's length (the start event's profile_ms), 0 for none.
+     */
+    *turnToHeading(headingDeg, exit = {}, direction = 'shortest', profile = null) {
+      const config = T.turnProfileConfig(profile || {});
+      if (!config.enabled) {
+        this.lastTurnPlanS = 0;
+        return yield* super.turnToHeading(headingDeg, exit, direction);
+      }
+      exit = exitConditions(exit, 2.0);
+      const turn = new T.DirectedTurn(headingDeg, this.imu.getHeadingDeg(), direction);
+      const startErrorDeg = turn.errorDeg(this.imu.getHeadingDeg());
+      const model = this.axisModels ? this.axisModels.turn : null;
+      let plan = null;
+      if (model) {
+        const planned = new T.TurnProfile(startErrorDeg, model,
+          Object.assign({}, config, { voltageBudget: Math.min(config.voltageBudget, exit.maxVolts) }));
+        if (planned.ok) plan = planned;
+      }
+      const planS = plan ? plan.durationS() : 0;
+      this.lastTurnPlanS = planS;
+      this.turnPID.reset();
+      const startMs = this.clock();
+      this.target = { kind: 'heading', headingDeg };
+      const tracker = new ExitTracker(settleMs(exit), exit.timeoutMs, this.clock());
+      let reason = 'running';
+      let finalErrorDeg = 0;
+      let reached = false;
+      let everReached = false;
+      for (;;) {
+        const error = turn.errorDeg(this.imu.getHeadingDeg());
+        const elapsedS = (this.clock() - startMs) / 1000.0;
+        let output;
+        if (plan && elapsedS < planS) {
+          const ref = plan.at(elapsedS);
+          // wrapped: a turn of about 180 degrees that starts the other way flips its error
+          const offPlan = L.wrapDegrees180(error - (startErrorDeg - ref.angleDeg));
+          const ahead = plan.at(elapsedS + config.feedforwardLeadS);
+          output = motorVolts(model, ahead.velocityDegPerS, ahead.accelDegPerS2) + this.turnPID.update(offPlan, 0.0);
+        } else {
+          reached = floorOff(reached, error, kTurnFloorReach * exit.errorThreshold);
+          output = keepSpeed(atLeast(this.turnPID.update(error, 0.0), error, this.floors.turn, reached),
+            error, exit.minVolts, everReached);
+        }
+        everReached = everReached || Math.abs(error) <= exit.errorThreshold;
+        this.driveAxes(0.0, 0.0, output, exit.maxVolts);
+        finalErrorDeg = Math.abs(error);
+        reason = tracker.update(Math.abs(error) <= exit.errorThreshold, this.clock());
+        if (reason !== 'running') break;
+        yield;
+      }
+      if (!chainsOn(exit, reason)) this.stop();
+      this.target = null;
+      return { reason, finalError: finalErrorDeg, elapsedMs: tracker.elapsedMs };
+    }
+
+    /**
      * driveDistance(inches, exit): straight by the tracking wheels (tank_drivetrain.cpp's
      * RawTravel: odometry's raw pose, along the way it faced at the start; a setPose() part way
      * keeps what had been driven), the heading held with headingCorrectionKP as a turn (left =

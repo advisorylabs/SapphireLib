@@ -151,6 +151,22 @@ constexpr int kHalfTurnCartridgeRpm = 200;
 constexpr std::int32_t kHalfTurnRpm = 400;
 constexpr std::int32_t kHalfTurnSpinRpm = 400;
 
+// --- A's toggle grab (half_turn.hpp, the same motor as Y) ---
+// A runs the toggles backward at full power until the motor's current tops out (it's stopped on
+// something): at least this fraction of the motor's own current limit (get_current_limit(), 2.5A
+// for an 11W motor), for kToggleStallMs in a row. The first kToggleSpinUpMs don't count: a motor
+// starting from rest at 12V draws its limit too. If it never tops out, it holds anyway after
+// kToggleReverseTimeoutMs.
+constexpr double kToggleStallFraction = 0.9;
+constexpr std::uint32_t kToggleStallMs = 60;
+constexpr std::uint32_t kToggleSpinUpMs = 150;
+constexpr std::uint32_t kToggleReverseTimeoutMs = 1500;
+// Then it keeps pushing backward at this percent of full power (12V) until the vertical tracking
+// wheel has seen the robot drive kToggleReleaseForwardIn forward from where the hold began, and
+// turns the toggles forward to rest.
+constexpr double kToggleHoldPct = 20.0;
+constexpr double kToggleReleaseForwardIn = 4.0;
+
 // --- Drivetrain and odometry geometry ---
 // All six drive wheels: omnis on the four corners, traction wheels on the
 // middle pair. The PID page's Wheel calibration (Fwd) measures it; nominal

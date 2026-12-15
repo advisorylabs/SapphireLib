@@ -19,6 +19,7 @@
 #include "sapphirelib/motion/trajectory.hpp"
 #include "sapphirelib/motion/trajectory_config.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
+#include "sapphirelib/motion/turn_profile.hpp"
 #include "sapphirelib/odom/odometry.hpp"
 #include "sapphirelib/sensors/imu.hpp"
 
@@ -242,6 +243,27 @@ public:
     motion::MotionResult
     turnToHeading(double headingDeg, ExitConditions exit = ExitConditions{2.0},
                   motion::TurnDirection direction = motion::TurnDirection::shortest);
+
+    /**
+     * @brief Turn in place to a heading on a plan (see motion::TurnProfileConfig): the turn model's
+     * feedforward along a motion::TurnProfile, plus the turn PID on how far the robot is off it,
+     * then the target held as the turn above holds it. auton::turnTo() and turnToPoint() turn this
+     * way with auton::Settings::turnProfile enabled; the PID page and Auto-Tune keep the PID alone
+     *
+     * The push floor and exit.minVolts wait for the plan's end: the feedforward already carries
+     * kS, and either would undo its braking. exit.maxVolts lowers the plan's voltage budget too.
+     * Without the turn model (setAxisModels()), or with the profile disabled, it's the turn above.
+     * The start event logs the plan's length, profile_ms (0 for none)
+     *
+     * @param headingDeg target field heading, 0-360 degrees
+     * @param exit when the motion ends. errorThreshold is in degrees
+     * @param direction which way to turn
+     * @param profile how to plan it
+     * @return motion::MotionResult how the motion ended
+     */
+    motion::MotionResult turnToHeading(double headingDeg, ExitConditions exit,
+                                       motion::TurnDirection direction,
+                                       const motion::TurnProfileConfig& profile);
 
     /**
      * @brief Set the odometry used by the motions that don't take one

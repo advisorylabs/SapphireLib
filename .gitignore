@@ -38,3 +38,8 @@ tools/sim/dist/
 # Claude Code local permissions (machine-specific paths)
 .claude/settings.json
 .claude/settings.local.json
+
+# Engineering notebook: kept out of git (user, 2026-12-15)
+notebook/
+# Claude Code notes that stay on this machine (the notebook's)
+CLAUDE.local.md

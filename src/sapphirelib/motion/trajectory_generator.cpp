@@ -68,15 +68,20 @@ bool accelRange(const Point& point, const chassis::HolonomicAxisModels& models, 
         if (constraints == nullptr) continue;
         const Axes capped = axesOf(models, *constraints);
         for (int i = 0; i < 3; ++i) {
-            const double cap = capped.limits[i]->maxAcceleration;
-            if (!(cap > 0.0)) continue;
+            const AxisLimits& limits = *capped.limits[i];
+            const double accelCap = limits.maxAcceleration;
+            const double decelCap =
+                limits.maxDeceleration > 0.0 ? limits.maxDeceleration : limits.maxAcceleration;
             const double turning = v * v * point.h[i];
             if (std::fabs(point.g[i]) > kTiny) {
-                const double a1 = (-cap - turning) / point.g[i];
-                const double a2 = (cap - turning) / point.g[i];
-                lo = std::max(lo, std::min(a1, a2));
-                hi = std::min(hi, std::max(a1, a2));
-            } else if (std::fabs(turning) > cap) {
+                // the axis moves at v * g, so along g's sign it speeds up and against it slows
+                // down: a * |g| + turning * sign(g) within [-decelCap, accelCap]
+                const double along = point.g[i] > 0.0 ? turning : -turning;
+                const double size = std::fabs(point.g[i]);
+                if (decelCap > 0.0) lo = std::max(lo, (-decelCap - along) / size);
+                if (accelCap > 0.0) hi = std::min(hi, (accelCap - along) / size);
+            } else if (accelCap > 0.0 && std::fabs(turning) > accelCap) {
+                // still on this axis, so whatever it does speeds it up
                 return false;
             }
         }

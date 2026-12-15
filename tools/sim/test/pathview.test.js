@@ -176,6 +176,18 @@ test('Copy C++ writes what autons.cpp compiles', () => {
   assert.equal(P.routineName('2nd try!'), 'path2ndTry');
 });
 
+test('a top brake goes into Copy C++ and back', () => {
+  const braking = [{ waypoints: [{ xIn: 0, yIn: 0, headingDeg: 0 }, { xIn: 0, yIn: 40 }],
+    constraints: { forward: { maxAcceleration: 120, maxDeceleration: 160 } } }];
+  const text = P.toCpp(P.fromSections(braking, 'brake'));
+  assert.ok(text.includes('.constraints = {.forward = {.maxAcceleration = 120, .maxDeceleration = 160}}'), text);
+  const parsed = P.parseCpp(text);
+  assert.ok(parsed.ok, parsed.error);
+  assert.equal(P.toSections(parsed.doc)[0].constraints.forward.maxDeceleration, 160);
+  // none set: nothing written
+  assert.ok(!P.toCpp(P.fromSections(SMALL, 'x')).includes('maxDeceleration'));
+});
+
 test('Paste C++ reads it back, comments and all', () => {
   const doc = P.fromSections(SMALL, 'left rush');
   const parsed = P.parseCpp(`/* from the sim */\n${P.toCpp(doc)}\n// trailing comment`);

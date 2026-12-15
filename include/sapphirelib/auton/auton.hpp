@@ -14,6 +14,7 @@
 #include "sapphirelib/motion/target_approach.hpp"
 #include "sapphirelib/motion/trajectory_config.hpp"
 #include "sapphirelib/motion/turn_math.hpp"
+#include "sapphirelib/motion/turn_profile.hpp"
 #include "sapphirelib/odom/odometry.hpp"
 #include "sapphirelib/odom/pose.hpp"
 
@@ -55,6 +56,13 @@ namespace sapphirelib::auton {
 struct Settings {
     /** which readings resetFront() and the rest trust. See localization::WallResetConfig */
     localization::WallResetConfig wallReset;
+
+    /**
+     * how turnTo() and turnToPoint() plan a turn on a tank (motion::TurnProfileConfig): enabled,
+     * each speeds up, cruises and brakes on the turn model's feedforward instead of the PID alone.
+     * Off by default. A holonomic drive ignores it
+     */
+    motion::TurnProfileConfig turnProfile;
 };
 
 /**
@@ -147,8 +155,8 @@ struct Options {
      * within exitError: for chain, so the motion doesn't slow down for a stop it won't make and
      * the next one starts at this speed or more. It even overrides the PID's braking. Unchained,
      * it overshoots by however far that speed carries it, then settles as usual. Held to maxVolts
-     * and setSpeedLimit(). moveToPose() holds its drive to it, not its turn to the heading. 0, the
-     * default, slows down as the PID does
+     * and (but for a turn) setSpeedLimit(). moveToPose() holds its drive to it, not its turn to the
+     * heading. 0, the default, slows down as the PID does
      */
     double minVolts = 0.0;
 };
@@ -157,7 +165,9 @@ struct Options {
  * @brief Slow every motion from the next one on: each runs at no more than this many volts, or
  * its own Options::maxVolts (PathOptions::maxVolts) if that's lower. For a stretch driven gently,
  * up to a game element a sensor grabs by itself, say. A motion already running keeps the limit it
- * started with. followTrajectory() isn't limited: its plan sets its own speeds
+ * started with. followTrajectory() isn't limited: its plan sets its own speeds. Nor are turns in
+ * place (turnTo(), turnToPoint()), which drive onto nothing: autoClaw's 5V had a 175 degree turn
+ * at the loader taking its time (2026-12-15)
  *
  * @param volts the limit, 0 to 12. 12, the default, is none
  *

@@ -126,11 +126,13 @@ motion::MotionResult holonomicOnly(const char* kind) {
     return motion::MotionResult{.reason = motion::ExitReason::aborted};
 }
 
-chassis::ExitConditions exitFor(const Options& options, double error, double chainError) {
+// speedLimited: held to setSpeedLimit(), as every motion but a turn in place is (see there)
+chassis::ExitConditions exitFor(const Options& options, double error, double chainError,
+                                bool speedLimited = true) {
     chassis::ExitConditions exit{options.exitError > 0.0 ? options.exitError
                                                          : (options.chain ? chainError : error)};
     if (options.timeoutMs > 0) exit.timeoutMs = options.timeoutMs;
-    exit.maxVolts = limitedVolts(options.maxVolts);
+    exit.maxVolts = speedLimited ? limitedVolts(options.maxVolts) : options.maxVolts;
     exit.chain = options.chain;
     exit.minVolts = floorVolts(options.minVolts, exit.maxVolts);
     return exit;
@@ -154,7 +156,8 @@ bool sameModels(const chassis::HolonomicAxisModels& a, const chassis::HolonomicA
 }
 
 bool sameLimits(const motion::AxisLimits& a, const motion::AxisLimits& b) {
-    return a.maxVelocity == b.maxVelocity && a.maxAcceleration == b.maxAcceleration;
+    return a.maxVelocity == b.maxVelocity && a.maxAcceleration == b.maxAcceleration &&
+           a.maxDeceleration == b.maxDeceleration;
 }
 
 bool sameSections(const std::vector<motion::TrajectorySection>& a,
@@ -500,9 +503,10 @@ motion::MotionResult turnTo(double headingDeg, Options options) {
 
 motion::MotionResult turnTo(double headingDeg, motion::TurnDirection direction, Options options) {
     if (auto skip = begin("turnTo")) return *skip;
-    const chassis::ExitConditions exit = exitFor(options, kExitDeg, kChainExitDeg);
-    return onChassis(
-        [&](auto& drivetrain) { return drivetrain.turnToHeading(headingDeg, exit, direction); });
+    const chassis::ExitConditions exit = exitFor(options, kExitDeg, kChainExitDeg, false);
+    if (tank != nullptr)
+        return tank->turnToHeading(headingDeg, exit, direction, settings.turnProfile);
+    return holonomic->turnToHeading(headingDeg, exit, direction);
 }
 
 motion::MotionResult turnToPoint(double xIn, double yIn, Options options) {
@@ -510,10 +514,13 @@ motion::MotionResult turnToPoint(double xIn, double yIn, Options options) {
     // from where the robot is once it's its turn to move: heading 0 is +y, 90 is +x
     const odom::Pose now = odometry->getPose();
     const double bearingDeg = std::atan2(xIn - now.xIn, yIn - now.yIn) * 180.0 / kPi;
-    const chassis::ExitConditions exit = exitFor(options, kExitDeg, kChainExitDeg);
-    return onChassis([&](auto& drivetrain) {
-        return drivetrain.turnToHeading(bearingDeg < 0.0 ? bearingDeg + 360.0 : bearingDeg, exit);
-    });
+    const chassis::ExitConditions exit = exitFor(options, kExitDeg, kChainExitDeg, false);
+    const double headingDeg = bearingDeg < 0.0 ? bearingDeg + 360.0 : bearingDeg;
+    if (tank != nullptr) {
+        return tank->turnToHeading(headingDeg, exit, motion::TurnDirection::shortest,
+                                   settings.turnProfile);
+    }
+    return holonomic->turnToHeading(headingDeg, exit);
 }
 
 motion::MotionResult moveToPoint(double xIn, double yIn, Options options) {

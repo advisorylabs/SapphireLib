@@ -877,6 +877,7 @@
       const parts = [];
       if (limits.maxVelocity > 0) parts.push(`.maxVelocity = ${num(limits.maxVelocity)}`);
       if (limits.maxAcceleration > 0) parts.push(`.maxAcceleration = ${num(limits.maxAcceleration)}`);
+      if (limits.maxDeceleration > 0) parts.push(`.maxDeceleration = ${num(limits.maxDeceleration)}`);
       if (parts.length) fields.push(`.${axis} = {${parts.join(', ')}}`);
     }
     return fields.length ? `{${fields.join(', ')}}` : '';
@@ -1784,12 +1785,15 @@
         swatch.style.background = sectionColor(k);
         const grid = el('div', { class: 'limit-grid' }, [
           el('span'), el('span', { class: 'h', text: 'top speed' }), el('span', { class: 'h', text: 'top accel' }),
+          el('span', { class: 'h', text: 'top brake' }),
           ...AXES.flatMap(([axis, label, unit]) => [
             el('span', { text: `${label} (${unit})` }),
             numberInput(c[axis].maxVelocity, 1, (v) => { c[axis].maxVelocity = Math.max(0, v); changed(); },
               { min: 0, title: `${unit}/s. 0: only the voltage budget limits it`, 'aria-label': `Section ${k} ${label} top speed` }),
             numberInput(c[axis].maxAcceleration, 10, (v) => { c[axis].maxAcceleration = Math.max(0, v); changed(); },
               { min: 0, title: `${unit}/s². 0: only the voltage budget limits it`, 'aria-label': `Section ${k} ${label} top acceleration` }),
+            numberInput(c[axis].maxDeceleration, 10, (v) => { c[axis].maxDeceleration = Math.max(0, v); changed(); },
+              { min: 0, title: `${unit}/s², slowing down. 0: the same as top accel`, 'aria-label': `Section ${k} ${label} top deceleration` }),
           ]),
         ]);
         const budget = numberInput(c.voltageBudget, 0.5, (v) => { c.voltageBudget = Math.min(12, Math.max(0, v)); changed(); },

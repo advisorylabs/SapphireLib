@@ -152,12 +152,13 @@ void opcontrol() {
         // ahead of the busy checks below, so they keep working during a GUI
         // routine and the auto cycle.
         robot::macros::update(controller);
-        // Y turns port 4's motor half a turn, nonstop while held (see
-        // robot/half_turn.hpp). Ahead of the busy checks too.
+        // Y turns port 4's motor (the toggles) half a turn, nonstop while
+        // held, and A runs the toggle grab (see robot/half_turn.hpp). Ahead of
+        // the busy checks too.
         robot::halfturn::update(controller);
 
-        // A starts the auto cycle, which drives the chassis itself between the
-        // matchloader and a goal; A again or any drive stick ends it, and the
+        // B starts the auto cycle, which drives the chassis itself between the
+        // matchloader and a goal; B again or any drive stick ends it, and the
         // sticks drive from that same tick. See robot/autocycle.hpp.
         const bool cycling = robot::autocycle::update(controller);
 

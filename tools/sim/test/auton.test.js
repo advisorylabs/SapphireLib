@@ -143,10 +143,11 @@ test('minVolts is held to maxVolts and the speed limit, and an unchained motion 
   let worst = 0;
   const sim = run(START, function* (a) {
     a.setPose(0, -40, 0);
-    yield* a.moveToPoint(0, -20, { maxVolts: 4, minVolts: 8, timeoutMs: 8000 });
     a.setSpeedLimit(5);
-    yield* a.turnTo(90, { minVolts: 8 });
+    yield* a.moveToPoint(0, -20, { minVolts: 8, timeoutMs: 8000 });
     a.setSpeedLimit(12);
+    // a turn isn't speed limited (see setSpeedLimit()), but its own maxVolts holds it
+    yield* a.turnTo(90, { maxVolts: 5, minVolts: 8 });
   }, { during: (s) => {
     const v = s.robot.drivetrain.applied;
     worst = Math.max(worst, Math.abs(v.forward) + Math.abs(v.strafe) + Math.abs(v.turn));
@@ -159,6 +160,7 @@ test('minVolts is held to maxVolts and the speed limit, and an unchained motion 
 });
 
 test('minVolts on turnTo() and drive(): each pushes with at least it until there', () => {
+  // the PID's turn: a planned one holds minVolts back to the plan's end (see the planned turns)
   const lowest = { turn: Infinity, forward: Infinity };
   let leg = null;
   const sim = run(START, function* (a) {
@@ -173,7 +175,7 @@ test('minVolts on turnTo() and drive(): each pushes with at least it until there
     const v = s.robot.drivetrain.applied;
     if (leg === 'turn') lowest.turn = Math.min(lowest.turn, Math.abs(v.turn));
     if (leg === 'forward') lowest.forward = Math.min(lowest.forward, v.forward);
-  } });
+  }, settings: { turnProfile: { enabled: false } } });
   assert.ok(lowest.turn >= 6 - 1e-9, `turned at ${lowest.turn.toFixed(2)}V`);
   assert.ok(lowest.forward >= 6 - 1e-9, `drove at ${lowest.forward.toFixed(2)}V`);
   assert.ok(sim.world.truth.xIn > 15, `drove on to x ${sim.world.truth.xIn.toFixed(2)}`);
@@ -224,6 +226,24 @@ test('setSpeedLimit() caps the motions after it, below their own maxVolts, until
   assert.ok(worst[0] <= 4 + 1e-9, `a wheel got ${worst[0].toFixed(2)}V under the limit`);
   assert.ok(worst[1] > 6, `and ${worst[1].toFixed(2)}V once it was lifted`);
   assert.ok(Math.hypot(sim.world.truth.xIn, sim.world.truth.yIn + 40) < 1);
+});
+
+test('setSpeedLimit() leaves turns in place alone: autoClaw\'s 5V had a loader turn taking its time', () => {
+  const worst = [0, 0];
+  let leg = 0;
+  run(START, function* (a) {
+    a.setPose(0, -40, 0);
+    a.setSpeedLimit(5);
+    yield* a.turnTo(175);
+    leg = 1;
+    yield* a.moveToPoint(0, -50);
+    a.setSpeedLimit(12);
+  }, { during: (s) => {
+    const v = s.robot.drivetrain.applied;
+    worst[leg] = Math.max(worst[leg], Math.abs(v.forward) + Math.abs(v.strafe) + Math.abs(v.turn));
+  } });
+  assert.ok(worst[0] > 8, `the turn got ${worst[0].toFixed(2)}V`);
+  assert.ok(worst[1] <= 5 + 1e-9, `and the drive after it ${worst[1].toFixed(2)}V`);
 });
 
 test('drive() and strafe() go straight, robot-relative', () => {
@@ -354,7 +374,7 @@ test('on a tank, turnTo() pushes on into its threshold, and ends nearer than the
   // the push floor cut at the 2 degree threshold, the tank stopped 1.2 to 1.8 degrees short
   // (SL000120-123), and this ladder (autons.cpp's tuningTest()) up to 1.54; it pushes on to 1
   // degree now (push_floor.hpp's kTurnFloorReach). On the tank's measured turn, which Auto-Tune
-  // designs devices.cpp's turn gains from
+  // designs devices.cpp's turn gains from. The PID's turn: a planned one arrives on its own
   const ends = [];
   run(START, function* (a, s) {
     a.setPose(0, -40, 0);
@@ -362,7 +382,8 @@ test('on a tank, turnTo() pushes on into its threshold, and ends nearer than the
       const result = yield* a.turnTo(heading);
       ends.push({ heading, reason: result.reason, offDeg: headingOff(s.robot.imu.getHeadingDeg(), heading) });
     }
-  }, { tweak: (o) => { o.world.models.turn = { kS: 1.207, kV: 0.01855, kA: 0.00271 }; } });
+  }, { tweak: (o) => { o.world.models.turn = { kS: 1.207, kV: 0.01855, kA: 0.00271 }; },
+    settings: { turnProfile: { enabled: false } } });
   for (const e of ends) {
     assert.equal(e.reason, 'settled', `turnTo(${e.heading})`);
     assert.ok(e.offDeg <= 0.75, `turnTo(${e.heading}) ended ${e.offDeg.toFixed(2)} degrees off`);
@@ -520,4 +541,80 @@ test('startFromRobotIn: a run-in that backs out the way it came isn\'t taken as 
   const inward = samples.slice(0, samples.findIndex((p) => p.yIn === furthest) + 1);
   const worst = Math.max(...inward.map((p) => headingOff(p.headingDeg, 0)));
   assert.ok(worst < 10, `heads in, no swing: worst ${worst.toFixed(1)} deg`);
+});
+
+// --- turns on a plan (auton::Settings::turnProfile, devices.cpp's by default here) ---
+
+// turns from 0 with the robot's turn model in the world, timing each: [{ ms, past, reason }]
+function timeTurns(turnProfile, targets) {
+  const out = [];
+  let target = null;
+  let past = 0;
+  run(START, function* (a, s) {
+    a.setPose(0, -40, 0);
+    for (const t of targets) {
+      target = t;
+      past = 0;
+      const t0 = s.world.timeMs;
+      const r = yield* a.turnTo(t.deg, t.options || {});
+      out.push({ ms: s.world.timeMs - t0, past, reason: r.reason, error: r.finalError });
+    }
+  }, {
+    settings: { turnProfile },
+    tweak: (o) => { o.world.models = Object.assign({}, o.world.models, { turn: { kS: 1.207, kV: 0.01855, kA: 0.00271 } }); },
+    during: (s) => {
+      if (!target) return;
+      // past the target, the way the turn went
+      const left = ((target.deg - s.world.truth.headingDeg + 540) % 360) - 180;
+      past = Math.max(past, target.way * -left);
+    },
+  });
+  return out;
+}
+
+test('turns on a plan settle sooner than on the PID, hardly past the target', () => {
+  const targets = [{ deg: 90, way: 1 }, { deg: 0, way: -1 }, { deg: 175, way: 1 }, { deg: 0, way: -1 },
+    { deg: 45, way: 1 }];
+  const pid = timeTurns({ enabled: false }, targets);
+  const planned = timeTurns(undefined, targets);
+  planned.forEach((p, k) => {
+    assert.equal(p.reason, 'settled', `turn ${k}`);
+    assert.ok(p.ms < pid[k].ms, `turn ${k}: ${p.ms}ms planned vs ${pid[k].ms}ms on the PID`);
+    assert.ok(p.past < 1.5, `turn ${k} went ${p.past.toFixed(2)} deg past`);
+    // and ends where the push floor would have taken it: within half the threshold
+    assert.ok(p.error <= 1.0, `turn ${k} ended ${p.error.toFixed(2)} deg off`);
+  });
+  const total = (list) => list.reduce((sum, p) => sum + p.ms, 0);
+  assert.ok(total(planned) < 0.92 * total(pid), `${total(planned)}ms planned vs ${total(pid)}ms`);
+});
+
+test('a planned turn of about 180 degrees knocked the other way stays on its plan', () => {
+  // a 178 degree turn right, knocked spinning left just after it starts: its error crosses +-180
+  // on the way, which unwrapped read as 355 degrees off the plan and took 2s (a chained turn left
+  // it turning the wrong way in a routine)
+  let t0 = null;
+  let result = null;
+  let ms = 0;
+  run(START, function* (a, s) {
+    a.setPose(0, -40, 0);
+    t0 = s.world.timeMs;
+    result = yield* a.turnTo(178);
+    ms = s.world.timeMs - t0;
+  }, {
+    tweak: (o) => { o.world.models = Object.assign({}, o.world.models, { turn: { kS: 1.207, kV: 0.01855, kA: 0.00271 } }); },
+    during: (s) => { if (t0 !== null && s.world.timeMs === t0 + 20) s.world.plants.turn.v = -150; },
+  });
+  assert.equal(result.reason, 'settled');
+  assert.ok(ms < 1100, `${ms}ms (870 planned and wrapped; 1310 unwrapped)`);
+  assert.ok(result.finalError <= 1.0, `ended ${result.finalError.toFixed(2)} deg off`);
+});
+
+test('a planned turn: a chained one hands over on the way, minVolts waits for the plan\'s end', () => {
+  const [chained, pushed] = timeTurns(undefined, [{ deg: 60, way: 1, options: { chain: true } },
+    { deg: 0, way: -1, options: { minVolts: 4 } }]);
+  assert.equal(chained.reason, 'settled');
+  assert.ok(chained.error > 2 && chained.error <= 5, `ended ${chained.error.toFixed(2)} deg out`);
+  // minVolts' push is held back until the plan has stopped, so it doesn't overshoot by it
+  assert.equal(pushed.reason, 'settled');
+  assert.ok(pushed.past < 1.5, `went ${pushed.past.toFixed(2)} deg past`);
 });

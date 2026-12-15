@@ -4,7 +4,7 @@
  * The auto cycle (see autocycle.hpp), written as an autonomous routine is
  * (autons.cpp), and run in the background with
  * runAsync() so opcontrol's loop keeps going around it: the macros keep the
- * lift and claw on the driver's buttons, and update() watches A and the
+ * lift and claw on the driver's buttons, and update() watches B and the
  * sticks, ending it with cancelMotion().
  *
  * Team 96671H: Hitmen
@@ -34,6 +34,9 @@ using sapphirelib::input::Axis;
 using sapphirelib::input::Button;
 using sapphirelib::input::Controller;
 namespace macros = robot::macros;
+
+// B starts and ends the cycle (A until 2026-12-15, now the toggle grab: half_turn.hpp).
+constexpr Button kCycleButton = Button::b;
 
 // Any drive stick past this ends the cycle. Raise it if a controller's drift
 // ends the cycle by itself (the cancel event logs the sticks).
@@ -74,7 +77,7 @@ const char* legLabel(Leg leg) {
     return "AUTO";
 }
 
-// Whether the cycle's runAsync() block is going: from A until it returns.
+// Whether the cycle's runAsync() block is going: from B until it returns.
 std::atomic<bool> running{false};
 // Set by the routine on its task, read by update() on opcontrol's.
 std::atomic<Leg> leg{Leg::grab};
@@ -219,9 +222,9 @@ bool robot::autocycle::update(Controller& controller) {
     }
 
     if (!running.load()) {
-        // A with the sticks still, and nothing else driving the chassis: a GUI
+        // B with the sticks still, and nothing else driving the chassis: a GUI
         // routine, or a block still finishing in the background.
-        if (!controller.pressed(Button::a) || sticksMoved(controller) || robot::screenBusy() ||
+        if (!controller.pressed(kCycleButton) || sticksMoved(controller) || robot::screenBusy() ||
             isMotionRunning()) {
             return false;
         }
@@ -231,12 +234,12 @@ bool robot::autocycle::update(Controller& controller) {
     }
 
     // Driver control stopped and started again since the last tick, a GUI
-    // routine took the chassis, A again, or a drive stick.
-    const char* why = controller.resumed()           ? "resumed"
-                      : robot::screenBusy()          ? "screen"
-                      : controller.pressed(Button::a) ? "button"
-                      : sticksMoved(controller)      ? "sticks"
-                                                     : nullptr;
+    // routine took the chassis, B again, or a drive stick.
+    const char* why = controller.resumed()               ? "resumed"
+                      : robot::screenBusy()              ? "screen"
+                      : controller.pressed(kCycleButton) ? "button"
+                      : sticksMoved(controller)          ? "sticks"
+                                                         : nullptr;
     if (why != nullptr) {
         sapphirelib::telemetry::event("autocycle", "cancel,%s,leg=%s,lx=%.2f,ly=%.2f,rx=%.2f", why,
                                       legName(leg.load()), controller.axis(Axis::leftX),

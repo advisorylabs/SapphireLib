@@ -1,7 +1,7 @@
 /**
  * \file robot/autocycle.hpp
  *
- * The auto cycle: A in driver control runs pins from the matchloader to an
+ * The auto cycle: B in driver control (A until 2026-12-15) runs pins from the matchloader to an
  * alliance goal and back, over and over, while the driver keeps the lift and
  * the claw on the usual macros (macros.hpp).
  *
@@ -9,7 +9,7 @@
  * their station, facing the loader with a pin in the claw: the tracking
  * center 9.5in out from the loader's face and 11.5in off the end wall. Red or
  * blue, it's the same spot (the field's the same turned half way round).
- * Pressing A tells odometry the robot is there (setPose()), so press it
+ * Pressing B tells odometry the robot is there (setPose()), so press it
  * there. Then each trip:
  *
  *   1. Waits for the claw to be shut on a pin: already, the first time; the
@@ -27,7 +27,7 @@
  *
  * The lift and claw buttons work the whole time, as in driver
  * control. Any drive stick ends the cycle that same tick, and the sticks
- * drive on from there; so does A again. So does anything that stops driver
+ * drive on from there; so does B again. So does anything that stops driver
  * control (a disable, autonomous), a GUI routine taking the chassis, or X+UP.
  * A motion that times out (blocked by another robot, say) doesn't end it: the
  * next step carries on from wherever the robot got to.
@@ -46,7 +46,7 @@
 
 namespace robot::autocycle {
 
-/// Every opcontrol tick, after macros::update() and ahead of drive(): A
+/// Every opcontrol tick, after macros::update() and ahead of drive(): B
 /// starts or ends the cycle, a drive stick ends it, and while it runs this
 /// sets the controller screen's line 1. Returns whether the cycle has the
 /// chassis this tick; when it doesn't, drive() should.
