@@ -51,6 +51,15 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   cartridge (kHalfTurnCartridgeRpm 200) and direction are unchecked on the robot. The planner's
   half turns at the start get halfturn::waitForTurn(500 per half turn + 500 ms) before driving
   (user 2026-12-09); elsewhere the robot drives on while they turn.
+- LEDs (2026-12-12, user): Toggle+Brace chained per side on the expander on 17 (left ADI 4+5, right
+  7+8), underglow 9 LEDs a side on the brain (right C, left D). leds.cpp builds the strands from
+  config.hpp (HITLIB_STUDIO_NO_AUTOWIRE; only the design's animations used). The underglow shows
+  every mode the toggles do, but its Idle is MotorHeat (front/back drive motor, 5 C bands blue ->
+  red at 55). Chain order, reversed strips and the underglow's front end are unchecked.
+  Last 10s of driver control (user): orange x3 flash over everything (underglow too), then solid
+  orange over Idle only, last 3s red/blue each second over everything incl. Dark; the underglow
+  keeps heat. The brain has no field clock: opcontrol() counts 105s from its start, only with a
+  field/switch connected (matches only, user: skills is disabled at 60s, before it shows). Unchecked on the robot.
 - autoClaw kGrabMm / kClawLeadMs are guesses (tools/sim/claw.html fits them from a filmed grab).
 - TUNE.CFG rejects unknown keys, so old holonomic files are rejected whole. The analyzer's
   tunefile.js ROBOT_SCHEMA is tune.cpp's schema() (its test reads tune.cpp).
@@ -339,7 +348,18 @@ PROS V5 library (`include/sapphirelib`, `src/sapphirelib`) plus the team's robot
   and backs out along one line, so the straight-leg check took it as straight and planned to the
   back-out's end, behind the robot. Straight now also needs every point further along than the last
   (none past the end). First stack ~1in left every run (user): point 4 1in to the robot's right
-  (-24.23, -24.26), point 3 on the new line, turn and headings 135.81.
+  (-24.23, -24.26), point 3 on the new line, turn and headings 135.81; 2026-12-12 (user) 0.5in to the robot's left:
+  (-23.87, -23.91), point 3 (-34.96, -12.92), 134.75 (Triple Pin too); then 0.75in to the robot's right
+  (user): (-24.40, -24.44), point 3 (-35.19, -13.14), 136.33; then 1in more: (-25.12, -25.13), point 3
+  (-35.50, -13.43), 138.44; then 0.8in left: (-24.52, -24.60), point 3 (-35.25, -13.20), 136.75;
+  then 0.5in left: (-24.16, -24.26), point 3 (-35.09, -13.05), 135.69; then 0.4in left: (-23.87, -23.98),
+  point 3 (-34.97, -12.94), 134.86.
+
+- Triple Pin (2026-12-12, user): triplePinSkills(), Skills' opening (points 0-11, L1-L3 on goal 1)
+  ending on turnTo(266) toward the loader; it drives kSkillsNew..8 (actions copied: change both),
+  under Skills' tracking (withSkillsTracking()). The planner's "triple pin2" is in git history.
+  Goal 2's loop turns (points 32, 34, ~175 deg) minVolts 2 -> 4 (user: slow to turn round);
+  below the push floor's 2.5V, 2 did nothing. Unchecked: read their turnToHeading times next log.
 
 ## Stop jitter and MCL jumps (2026-11-28, SL000121-138; fixes sim-checked, not on the robot)
 - Tank driveDistance() measures by the tracking wheels (odometry's raw pose, RawTravel in

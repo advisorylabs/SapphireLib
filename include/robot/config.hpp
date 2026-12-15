@@ -102,6 +102,21 @@ constexpr std::uint8_t kDistanceRight = 9; // east
 constexpr std::uint8_t kDistanceBack = 8;  // south
 constexpr std::uint8_t kDistanceLeft = 1;  // west
 
+// --- LED strands (leds.cpp) ---
+// ADI ports by number (1 = A ... 8 = H). Each side's Toggle strip (13 LEDs)
+// and Brace strip (14) are chained into one strand on the ADI expander, the
+// Toggle first, as on the old robot (2026-12-12). Which of a side's two ports
+// is its Toggle, and which strip runs reversed, are unchecked: swap the pair,
+// or flip kToggleReversed/kBraceReversed in leds.cpp, as the robot shows.
+constexpr std::uint8_t kLedExpander = 17;
+constexpr std::uint8_t kToggleLeftAdi = 4;
+constexpr std::uint8_t kBraceLeftAdi = 5;
+constexpr std::uint8_t kToggleRightAdi = 7;
+constexpr std::uint8_t kBraceRightAdi = 8;
+// The underglow, one 9-LED strip a side on the brain's own ADI ports.
+constexpr std::uint8_t kUnderglowRightAdi = 3;
+constexpr std::uint8_t kUnderglowLeftAdi = 4;
+
 } // namespace robot::ports
 
 namespace robot {

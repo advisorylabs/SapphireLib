@@ -19,6 +19,9 @@ namespace robot {
 /// nominalDtS is 0.02), and so does the controller's restart detection.
 inline constexpr std::uint32_t kDriverLoopMs = 20;
 
+/// A match's driver control, 1:45: the LEDs' end countdown (leds.hpp).
+inline constexpr std::uint32_t kMatchDriverMs = 105000;
+
 /// The driver's controller. It lives at namespace scope, never as a local in
 /// opcontrol(), so its button history survives opcontrol() restarting, see
 /// sapphirelib::input::Controller's class comment.

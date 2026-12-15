@@ -850,91 +850,6 @@ void skills() {
     if (!loaderOntoFirstGoal(3)) return;
     skillsFinish(4);
 }
-// Sapphire Sim path "triple pin2": 7.85 s planned with the Robot tab's models
-const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin2{
-    {.waypoints = {{.xIn = -61.8, .yIn = 0, .headingDeg = 90},
-                   {.xIn = -47.5, .yIn = -16.5, .headingDeg = 176}},
-     .constraints = {.forward = {.maxVelocity = 22, .maxAcceleration = 120}, .turn = {.maxVelocity = 120, .maxAcceleration = 300}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-// leg 2, from point 1
-const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin22{
-    {.waypoints = {{.xIn = -47.5, .yIn = -16.5, .headingDeg = 176},
-                   {.xIn = -49.5, .yIn = -6.5, .headingDeg = 120}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -36, .yIn = -15},
-                   {.xIn = -23, .yIn = -23, .headingDeg = 127}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-// leg 3, from point 4
-const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin23{
-    {.waypoints = {{.xIn = -23, .yIn = -23, .headingDeg = 270},
-                   {.xIn = -40.35, .yIn = -23.54, .headingDeg = 270}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-// leg 4, from point 5
-const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin24{
-    {.waypoints = {{.xIn = -40.35, .yIn = -23.54, .headingDeg = 270},
-                   {.xIn = -23, .yIn = -17.5}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::reverse},
-    {.waypoints = {{.xIn = -37, .yIn = -35},
-                   {.xIn = -49, .yIn = -49.5}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .stopAtEnd = true,
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-// leg 5, from point 8
-const std::vector<sapphirelib::motion::TrajectorySection> kTriplePin25{
-    {.waypoints = {{.xIn = -49, .yIn = -49.5, .headingDeg = 0},
-                   {.xIn = -49, .yIn = -39.5},
-                   {.xIn = -48, .yIn = -31, .headingDeg = 8}},
-     .constraints = {.forward = {.maxAcceleration = 120}},
-     .direction = sapphirelib::motion::DriveDirection::forward},
-};
-
-// in registerAutons(): selector.addRoutine("triple pin2", &triplePin2);
-// Sapphire Paths points: {"legs":["kTriplePin2","kTriplePin22","kTriplePin23","kTriplePin24","kTriplePin25"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0}},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0}},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftAfterTurn":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true}}}
-void triplePin2() {
-    setPose(-61.8, 0, 90);
-    macros::setClawClosed(true);
-    macros::setLiftLevel(macros::Goal::alliance, 1);
-    halfturn::turn(2);
-    halfturn::waitForTurn(1500);
-    followTrajectory(kTriplePin2);
-    scoreOnGoal();
-    runAsync([] { followTrajectory(kTriplePin22, {.chain = true}); });
-    if (!waitUntilWaypoint(1)) return;
-    macros::setLiftLevel(macros::Goal::alliance, 0);
-    if (!waitUntilWaypoint(2)) return;
-    macros::setAutoClaw(true);
-    if (!waitUntilWaypoint(3)) return;
-    macros::setAutoClaw(false);
-    macros::setLiftLevel(macros::Goal::alliance, 2);
-    waitForMotion();
-    turnTo(270, {.chain = true});
-    followTrajectory(kTriplePin23);
-    scoreOnGoal();
-    runAsync([] { followTrajectory(kTriplePin24, {.chain = true}); });
-    if (!waitUntilWaypoint(1)) return;
-    macros::setLiftLevel(macros::Goal::alliance, 0);
-    if (!waitUntilWaypoint(2)) return;
-    macros::setAutoClaw(true);
-    waitForMotion();
-    turnTo(0, {.chain = true, .minVolts = 2});
-    macros::setLiftLevel(macros::Goal::alliance, 3);
-    followTrajectory(kTriplePin25);
-    scoreOnGoal();
-}
-
 // Sapphire Sim path "SkillsNew": 35.71 s planned with the tank's Auto-Tune models (35.72 before)
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew{
     {.waypoints = {{.xIn = -61.8, .yIn = 0, .headingDeg = 90},
@@ -953,18 +868,18 @@ const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew2{
 };
 // leg 3, from point 2
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew3{
-    {.waypoints = {{.xIn = -43.12, .yIn = -4.83, .headingDeg = 135.81},
-                   {.xIn = -35.11, .yIn = -13.07}},
+    {.waypoints = {{.xIn = -43.12, .yIn = -4.83, .headingDeg = 135.69},
+                   {.xIn = -35.09, .yIn = -13.05}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .direction = sapphirelib::motion::DriveDirection::forward},
-    {.waypoints = {{.xIn = -24.23, .yIn = -24.26, .headingDeg = 135.81}},
+    {.waypoints = {{.xIn = -24.16, .yIn = -24.26, .headingDeg = 135.69}},
      .constraints = {.forward = {.maxVelocity = 30, .maxAcceleration = 120}},
      .stopAtEnd = true,
      .direction = sapphirelib::motion::DriveDirection::forward},
 };
 // leg 4, from point 4
 const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew4{
-    {.waypoints = {{.xIn = -24.23, .yIn = -24.26, .headingDeg = 270},
+    {.waypoints = {{.xIn = -24.16, .yIn = -24.26, .headingDeg = 270},
                    {.xIn = -40.35, .yIn = -23.54, .headingDeg = 270}},
      .constraints = {.forward = {.maxAcceleration = 120}},
      .stopAtEnd = true,
@@ -1170,7 +1085,7 @@ const std::vector<sapphirelib::motion::TrajectorySection> kSkillsNew26{
 };
 
 // in registerAutons(): selector.addRoutine("SkillsNew", &skillsNew);
-// Sapphire Paths points: {"legs":["kSkillsNew","kSkillsNew2","kSkillsNew3","kSkillsNew4","kSkillsNew5","kSkillsNew6","kSkillsNew7","kSkillsNew8","kSkillsNew9","kSkillsNew10","kSkillsNew11","kSkillsNew12","kSkillsNew13","kSkillsNew14","kSkillsNew15","kSkillsNew16","kSkillsNew17","kSkillsNew18","kSkillsNew19","kSkillsNew20","kSkillsNew21","kSkillsNew22","kSkillsNew23","kSkillsNew24","kSkillsNew25","kSkillsNew26"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0},"turnToDeg":135.81,"turnSettle":true},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"liftOnGrab":true,"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0},"turnToDeg":224.94,"turnSettle":true},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true},"11":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"12":{"autoClaw":"on"},"14":{"lift":{"goal":"alliance","level":4},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"15":{"score":true},"16":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"17":{"autoClaw":"on"},"19":{"lift":{"goal":"alliance","level":5},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"20":{"score":true},"21":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true,"loop":{"from":16,"count":2}},"22":{"autoClaw":"on"},"23":{"grabAtEnd":true},"25":{"lift":{"goal":"alliance","level":1},"liftOnGrab":true,"grabClearIn":6,"halfTurns":4,"waitHalfTurns":true,"turnToDeg":290.41,"turnMinVolts":4},"26":{"score":true,"scoreDipDeg":10},"27":{"lift":{"goal":"alliance","level":0},"turnToDeg":270,"turnMinVolts":2,"turnSettle":true},"29":{"turnToDeg":262,"turnMinVolts":2,"turnSettle":true},"30":{"autoClaw":"on"},"31":{"grabAtEnd":true},"32":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"grabClearIn":6,"turnToDeg":74.58,"turnMinVolts":2,"waitLift":true},"33":{"score":true},"34":{"autoClaw":"on","lift":{"goal":"alliance","level":0},"turnToDeg":262,"turnMinVolts":2,"turnSettle":true},"35":{"grabAtEnd":true,"loop":{"from":31,"count":2}},"36":{"lift":{"goal":"center","level":1},"turnToDeg":40.9,"turnMinVolts":2,"waitLift":true},"37":{"score":true,"scoreDipDeg":10,"scoreHold":true}},"fromRobot":true}
+// Sapphire Paths points: {"legs":["kSkillsNew","kSkillsNew2","kSkillsNew3","kSkillsNew4","kSkillsNew5","kSkillsNew6","kSkillsNew7","kSkillsNew8","kSkillsNew9","kSkillsNew10","kSkillsNew11","kSkillsNew12","kSkillsNew13","kSkillsNew14","kSkillsNew15","kSkillsNew16","kSkillsNew17","kSkillsNew18","kSkillsNew19","kSkillsNew20","kSkillsNew21","kSkillsNew22","kSkillsNew23","kSkillsNew24","kSkillsNew25","kSkillsNew26"],"points":{"0":{"claw":"close","lift":{"goal":"alliance","level":1},"halfTurns":2,"waitMs":500},"1":{"score":true},"2":{"lift":{"goal":"alliance","level":0},"turnToDeg":135.69,"turnSettle":true},"3":{"autoClaw":"on"},"4":{"autoClaw":"off","lift":{"goal":"alliance","level":2},"liftOnGrab":true,"turnToDeg":270},"5":{"score":true},"6":{"lift":{"goal":"alliance","level":0},"turnToDeg":224.94,"turnSettle":true},"7":{"autoClaw":"on"},"8":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"turnToDeg":0,"turnMinVolts":2},"10":{"score":true},"11":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"12":{"autoClaw":"on"},"14":{"lift":{"goal":"alliance","level":4},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"15":{"score":true},"16":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true},"17":{"autoClaw":"on"},"19":{"lift":{"goal":"alliance","level":5},"liftOnGrab":true,"grabClearIn":6,"waitLift":true},"20":{"score":true},"21":{"lift":{"goal":"alliance","level":0},"turnToDeg":266,"turnMinVolts":2,"turnSettle":true,"loop":{"from":16,"count":2}},"22":{"autoClaw":"on"},"23":{"grabAtEnd":true},"25":{"lift":{"goal":"alliance","level":1},"liftOnGrab":true,"grabClearIn":6,"halfTurns":4,"waitHalfTurns":true,"turnToDeg":290.41,"turnMinVolts":4},"26":{"score":true,"scoreDipDeg":10},"27":{"lift":{"goal":"alliance","level":0},"turnToDeg":270,"turnMinVolts":2,"turnSettle":true},"29":{"turnToDeg":262,"turnMinVolts":2,"turnSettle":true},"30":{"autoClaw":"on"},"31":{"grabAtEnd":true},"32":{"lift":{"goal":"alliance","level":3},"liftOnGrab":true,"grabClearIn":6,"turnToDeg":74.58,"turnMinVolts":4,"waitLift":true},"33":{"score":true},"34":{"autoClaw":"on","lift":{"goal":"alliance","level":0},"turnToDeg":262,"turnMinVolts":4,"turnSettle":true},"35":{"grabAtEnd":true,"loop":{"from":31,"count":2}},"36":{"lift":{"goal":"center","level":1},"turnToDeg":40.9,"turnMinVolts":2,"waitLift":true},"37":{"score":true,"scoreDipDeg":10,"scoreHold":true}},"fromRobot":true}
 void skillsNew() {
     setPose(-61.8, 0, 90);
     macros::setClawClosed(true);
@@ -1184,7 +1099,7 @@ void skillsNew() {
     if (!waitUntilWaypoint(1)) return;
     macros::setLiftLevel(macros::Goal::alliance, 0);
     waitForMotion();
-    turnTo(135.81);
+    turnTo(135.69);
     runAsync([] { followTrajectory(kSkillsNew3, {.chain = true, .startFromRobotIn = 6}); });
     if (!waitUntilWaypoint(1)) return;
     macros::setAutoClaw(true);
@@ -1270,7 +1185,7 @@ void skillsNew() {
     macros::grabNow();
     for (int i = 0; i < 2; i++) {
         followTrajectory(kSkillsNew21, {.chain = true, .startFromRobotIn = 6});
-        turnTo(74.58, {.minVolts = 2});
+        turnTo(74.58, {.minVolts = 4});
         macros::waitForLift(1500);
         followTrajectory(kSkillsNew22, {.stallMs = 100, .startFromRobotIn = 6});
         scoreOnGoal();
@@ -1283,7 +1198,7 @@ void skillsNew() {
         // Copy C++ puts L4 back
         if (i + 1 < 2) macros::liftOnGrabDeg(macros::Goal::alliance, 600, 6);
         waitForMotion();
-        turnTo(262, {.minVolts = 2});
+        turnTo(262, {.minVolts = 4});
         followTrajectory(kSkillsNew24, {.startFromRobotIn = 6});
         macros::grabNow();
     }
@@ -1336,23 +1251,76 @@ constexpr bool kSkillsMcl = true;
 // off at the loader, 40 0.47, 60 0.11; its long chain stays stable through 80. Unchecked on the robot.
 constexpr double kSkillsRamseteBPerM2 = 60.0;
 
-void skillsRoutine() {
+// Runs routine with Skills' RAMSETE b (and kSkillsMcl), restoring both after
+void withSkillsTracking(void (*routine)()) {
     setMcl(kSkillsMcl);
     auto& chassis = robot::drivetrain();
     const sapphirelib::motion::TankTrackingConfig tracking = chassis.trajectoryTracking();
     sapphirelib::motion::TankTrackingConfig skills = tracking;
     skills.ramseteB = kSkillsRamseteBPerM2 / (39.37 * 39.37);
     chassis.setTrajectoryTracking(skills);
-    skillsNew();
+    routine();
     chassis.setTrajectoryTracking(tracking);
     setMcl(true);
 }
+
+void skillsRoutine() { withSkillsTracking(&skillsNew); }
+
+// "Triple Pin" (user 2026-12-12): skillsNew()'s opening, its points 0-11, three Pins on goal 1
+// (L1-L3), ending turned toward the loader (turnTo(266)). It drives skillsNew()'s own legs, so
+// moving a point in Skills moves it here too; the actions are copied, so change both. Runs with
+// Skills' tracking, as tuned. Replaced the planner's "triple pin2" (in git history).
+void triplePinSkills() {
+    setPose(-61.8, 0, 90);
+    macros::setClawClosed(true);
+    macros::setLiftLevel(macros::Goal::alliance, 1);
+    halfturn::turn(2);
+    halfturn::waitForTurn(1500);
+    pros::delay(500);
+    followTrajectory(kSkillsNew, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew2, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    waitForMotion();
+    turnTo(135.69);
+    runAsync([] { followTrajectory(kSkillsNew3, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setAutoClaw(true);
+    macros::liftOnGrab(macros::Goal::alliance, 2);
+    if (!waitUntilWaypoint(2)) return;
+    macros::setAutoClaw(false);
+    waitForMotion();
+    turnTo(270, {.chain = true});
+    followTrajectory(kSkillsNew4, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew5, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    waitForMotion();
+    turnTo(224.94);
+    runAsync([] { followTrajectory(kSkillsNew6, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setAutoClaw(true);
+    macros::liftOnGrab(macros::Goal::alliance, 3);
+    waitForMotion();
+    turnTo(0, {.chain = true, .minVolts = 2});
+    followTrajectory(kSkillsNew7, {.stallMs = 100, .startFromRobotIn = 6});
+    scoreOnGoal();
+    runAsync([] { followTrajectory(kSkillsNew8, {.chain = true, .startFromRobotIn = 6}); });
+    if (!waitUntilWaypoint(1)) return;
+    macros::setLiftLevel(macros::Goal::alliance, 0);
+    waitForMotion();
+    turnTo(266, {.minVolts = 2});
+}
+
+void triplePinRoutine() { withSkillsTracking(&triplePinSkills); }
 
 } // namespace
 
 void robot::registerAutons(sapphirelib::gui::AutonSelectorPage& selector) {
     selector.addRoutine("Do Nothing", &doNothing);
-    selector.addRoutine("Triple Pin", &triplePin2);
+    selector.addRoutine("Triple Pin", &triplePinRoutine);
     selector.addRoutine("Skills", &skillsRoutine);
     selector.addRoutine("Skills 2", &skills2);
     selector.addRoutine("Tuning Test", &tuningTest);

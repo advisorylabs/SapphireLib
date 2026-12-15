@@ -134,6 +134,13 @@ void autonomous() {
 void opcontrol() {
     sapphirelib::input::Controller& controller = robot::controller();
 
+    // On the field or a competition switch, the LEDs count down driver
+    // control's time for their last-10-seconds warning (leds.hpp): a match's
+    // 1:45. A skills run is disabled at 60s, before it ever shows. The brain
+    // can't read the field's clock, so this counts from the enable; a
+    // re-enable mid-period starts it again.
+    if (pros::competition::is_connected()) robot::leds::startMatchClock(robot::kMatchDriverMs);
+
     while (true) {
         // One sample of every button and stick, and this tick's "now".
         controller.update();
@@ -164,6 +171,7 @@ void opcontrol() {
         // on their own work the LEDs. Every tick, busy or not, see
         // shortcuts().
         robot::shortcuts(controller);
+        robot::leds::updateMatchClock();
 
         // The macros set the controller screen's lines 0 and 2 and drive()
         // line 1; this sends at most one changed line, at most every 60ms

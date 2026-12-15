@@ -1,12 +1,17 @@
 /**
  * \file robot/leds.hpp
  *
- * The LED strands, run by HitLib from the Pattern Studio design in
- * include/hitlib_studio.hpp (ports, lengths and animations all come from
- * there: edit the design and export it again, not that file). Every strand
- * shows the same mode at once:
+ * The LED strands, run by HitLib with the animations of the Pattern Studio
+ * design in include/hitlib_studio.hpp (edit the design and export it again,
+ * not that file). The ports are config.hpp's, not the design's: each side's
+ * Toggle and Brace strips chained on the ADI expander, and an underglow strip
+ * a side on the brain. Every strand shows the same mode at once:
  *
- *   Idle       the rest of the time, disabled included.
+ *   Idle       the rest of the time, disabled included. On the underglow
+ *              that's MotorHeat instead: each strip split in two, its side's
+ *              front and back drive motor, each a solid color by temperature
+ *              in 5 C steps, blue (25 C and below), light blue, cyan, green,
+ *              yellow, orange, red (55 C on, where the motor cuts power).
  *   LiftGauge  for a second each time the lift is sent up a level, by any
  *              means: L1's step, its jump to the lift's memory, RIGHT moving
  *              it to a taller level on the new goal, or a routine's
@@ -52,10 +57,11 @@
  *   Dark       X: every LED off, until X again, over even Strobe and
  *              Showcase. Turning them off ends a showcase.
  *
- * With more than one on, the highest priority shows: Dark (255), Strobe
- * (220), Showcase (200), Scoring (30), MemoryReset (25), Goal (24), AutoClaw
- * (20), LiftGauge (15), then Idle (10). The timed ones (LiftGauge's second,
- * Goal's, MemoryReset's blinks, Showcase) keep running under whatever beats
+ * With more than one on, the highest priority shows: EndFinal (254), EndFlash
+ * (252), Dark (250), Strobe (220), Showcase (200), Scoring (30), MemoryReset
+ * (25), Goal (24), AutoClaw (20), LiftGauge (15), EndSolid (12), then Idle
+ * (10). The End modes are the match's last 10 seconds, see startMatchClock(). The timed ones
+ * (LiftGauge's second, Goal's, MemoryReset's blinks, Showcase) keep running under whatever beats
  * them, so one that ends inside them shows them for the rest. So RIGHT onto a
  * taller level shows Goal, not LiftGauge: both start then and last a second. Every mode but the
  * design's own Idle, AutoClaw and Scoring is defined in leds.cpp.
@@ -67,6 +73,8 @@
  */
 
 #pragma once
+
+#include <cstdint>
 
 namespace robot::leds {
 
@@ -115,6 +123,22 @@ void toggleStrobe();
 /// X: turns every LED off (Dark), or back on to whatever they'd be showing.
 /// Safe from any task.
 void toggleLeds();
+
+/// Starts counting down driver control's `periodMs` from now (opcontrol()'s
+/// start, on the field or a competition switch). With 10s left every strand
+/// flashes orange 3 times over everything (EndFlash, 1.25s), then the toggle
+/// strands stay solid orange over Idle only (EndSolid: every other mode still
+/// shows over it); with 3s left they alternate red and blue every second over
+/// everything (EndFinal). The underglow joins only the flash and keeps showing
+/// motor heat through the rest, over everything in the last 3s. A second call
+/// starts the count again.
+void startMatchClock(std::uint32_t periodMs);
+
+/// Called every opcontrol tick: starts the end's modes on time.
+void updateMatchClock();
+
+/// Stops the count and takes the end's modes off. showIdle() calls it.
+void stopMatchClock();
 
 /// Back to Idle, from AutoClaw, Scoring, LiftGauge, Goal and MemoryReset: for
 /// disabled(), where nothing runs. Leaves the driver's Showcase, Strobe and

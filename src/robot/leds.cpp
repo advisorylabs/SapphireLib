@@ -12,6 +12,11 @@
  * design profile with them added after its own modes, so the design's mode
  * indices still hold, and exporting the design again keeps them.
  *
+ * The strands are built here from config.hpp's ports, not the design's
+ * (HITLIB_STUDIO_NO_AUTOWIRE): only the design's animations are used. The
+ * underglow strands get the toggles' profile with MotorHeat in Idle's place,
+ * so every other mode shows on them too.
+ *
  * Team 96671H: Hitmen
  */
 
@@ -20,14 +25,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <mutex>
 #include <vector>
 
+#define HITLIB_STUDIO_NO_AUTOWIRE
 #include "hitlib_studio.hpp"
+#include "pros/motors.h"
 #include "pros/rtos.hpp"
+#include "robot/config.hpp"
 
 namespace robot::leds {
 
@@ -37,6 +47,65 @@ namespace toggleleft = hitlib::profiles::toggleleft;
 namespace toggleright = hitlib::profiles::toggleright;
 
 using hitlib::LedStrand;
+
+// --- The strands ---
+// Each side's Toggle and Brace strips, chained on the expander, Toggle first;
+// the underglow on the brain. Ports in config.hpp.
+constexpr std::uint8_t kToggleLeds = 13;
+constexpr std::uint8_t kBraceLeds = 14;
+constexpr bool kToggleReversed = true; // as on the old robot
+constexpr bool kBraceReversed = false;
+constexpr std::uint8_t kUnderglowLeds = 9;
+constexpr std::uint32_t kRefreshMs = 25;
+constexpr std::uint8_t kBrightness = 100;
+
+LedStrand toggleLeftStrand(
+    {LedStrand::Segment{LedStrand::ExpanderPort{ports::kLedExpander, ports::kToggleLeftAdi},
+                        kToggleLeds, kToggleReversed},
+     LedStrand::Segment{LedStrand::ExpanderPort{ports::kLedExpander, ports::kBraceLeftAdi},
+                        kBraceLeds, kBraceReversed}},
+    kRefreshMs);
+LedStrand toggleRightStrand(
+    {LedStrand::Segment{LedStrand::ExpanderPort{ports::kLedExpander, ports::kToggleRightAdi},
+                        kToggleLeds, kToggleReversed},
+     LedStrand::Segment{LedStrand::ExpanderPort{ports::kLedExpander, ports::kBraceRightAdi},
+                        kBraceLeds, kBraceReversed}},
+    kRefreshMs);
+LedStrand underglowLeftStrand(ports::kUnderglowLeftAdi, kUnderglowLeds, kRefreshMs);
+LedStrand underglowRightStrand(ports::kUnderglowRightAdi, kUnderglowLeds, kRefreshMs);
+
+// Slots, the index of each strand's state below: the toggles 0 and 1, the
+// underglow 2 (left) and 3 (right).
+constexpr std::size_t kStrandCount = 4;
+constexpr std::size_t kUnderglowLeftSlot = 2;
+constexpr std::size_t kUnderglowRightSlot = 3;
+
+// Every strand on one refresh task, so group.activateMode() reaches them all.
+hitlib::LedGroup group;
+
+// --- MotorHeat: the underglow's Idle ---
+// Each underglow strand split in two, its side's front drive motor and back
+// one, each section one solid color by the motor's temperature in 5 C bands
+// (PROS reads it in 5 C steps): blue at 25 C and below, light blue 30, cyan
+// 35, green 40, yellow 45, orange 50, red from 55, where the motor starts
+// cutting its power. A motor that doesn't answer (unplugged) leaves its section
+// dark.
+constexpr std::uint32_t kHeatColors[] = {
+    0x0000FF, // <= 25
+    0x0060FF, // 30
+    0x00FFFF, // 35
+    0x00FF00, // 40
+    0xFF9000, // 45 (more green reads green on these)
+    0xFF4000, // 50
+    0xFF0000, // 55+
+};
+constexpr double kHeatFirstBandC = 25.0;
+constexpr double kHeatBandC = 5.0;
+// How often a strand reads its motors again: temperature moves slowly.
+constexpr std::uint32_t kHeatReadMs = 500;
+// Which end of the underglow strip is the robot's front. If the colors show
+// front-back swapped on the robot, make this false.
+constexpr bool kUnderglowFrontAtStart = true;
 
 // --- LiftGauge ---
 // How long it shows after each time the lift goes up.
@@ -93,14 +162,38 @@ constexpr std::uint32_t kCenterColor = kGaugeGreen;
 // robot shows by itself, Dark over all of it.
 constexpr std::uint8_t kShowcasePriority = 200;
 constexpr std::uint8_t kStrobePriority = 220;
-constexpr std::uint8_t kDarkPriority = 255;
+constexpr std::uint8_t kDarkPriority = 250;
 // Strobe: a white burst one refresh tick long, then dark for three, about 10
 // times a second.
 constexpr std::uint32_t kStrobeColor = 0xFFFFFF;
 constexpr std::uint32_t kStrobeOnMs = 25;
 constexpr std::uint32_t kStrobeOffMs = 75;
 
-// hitlib::studio::group hands one mode index on to every strand, so every
+// --- The match's last seconds (startMatchClock()) ---
+// At kEndWarnMs left, every strand flashes orange kEndFlashes times, over
+// everything, Dark included (EndFlash). The toggles then stay solid orange
+// over Idle only (EndSolid), and from kEndFinalMs left alternate red and blue
+// every second over everything (EndFinal). The underglow keeps showing its
+// motors' heat through EndSolid and EndFinal: their slots on its profile are
+// MotorHeat, so EndFinal shows heat over everything there.
+constexpr std::uint32_t kEndWarnMs = 10000;
+constexpr std::uint32_t kEndFinalMs = 3000;
+constexpr std::uint32_t kEndOrange = kGaugeOrange;
+constexpr int kEndFlashes = 3;
+constexpr std::uint32_t kEndFlashOnMs = 250;
+constexpr std::uint32_t kEndFlashOffMs = 250;
+// On, off, ..., on: the last off is EndSolid's orange, so it isn't waited out.
+constexpr std::uint32_t kEndFlashMs =
+    kEndFlashes * (kEndFlashOnMs + kEndFlashOffMs) - kEndFlashOffMs;
+constexpr std::uint32_t kEndFinalSwapMs = 1000;
+constexpr std::uint32_t kEndFinalFirst = 0xFF0000;  // red
+constexpr std::uint32_t kEndFinalSecond = 0x0020FF; // blue
+constexpr std::uint8_t kEndFlashPriority = 252;
+constexpr std::uint8_t kEndFinalPriority = 254;
+// Over Idle's 10, under LiftGauge's 15 and everything else.
+constexpr std::uint8_t kEndSolidPriority = 12;
+
+// group hands one mode index on to every strand, so every
 // strand's profile has to number its modes the same way. Pattern Studio
 // numbers them in the order the design lists them: if one of these fails,
 // list them in the same order on every strand.
@@ -125,7 +218,10 @@ constexpr std::uint8_t kShowcaseMode = kDesignModeCount + 2;
 constexpr std::uint8_t kStrobeMode = kDesignModeCount + 3;
 constexpr std::uint8_t kDarkMode = kDesignModeCount + 4;
 constexpr std::uint8_t kGoalMode = kDesignModeCount + 5;
-constexpr std::size_t kExtraModeCount = 6;
+constexpr std::uint8_t kEndFlashMode = kDesignModeCount + 6;
+constexpr std::uint8_t kEndSolidMode = kDesignModeCount + 7;
+constexpr std::uint8_t kEndFinalMode = kDesignModeCount + 8;
+constexpr std::size_t kExtraModeCount = 9;
 
 // What each mode was last told, so a call that changes nothing does nothing.
 // Told from opcontrol's task, setAutoClaw()'s, the routine's and disabled()'s,
@@ -152,9 +248,9 @@ void showLocked(bool& shown, std::uint8_t mode, bool on) {
     shown = on;
     // Idle stays on the stack underneath, so taking this off shows it again.
     if (on) {
-        hitlib::studio::group.activateMode(mode);
+        group.activateMode(mode);
     } else {
-        hitlib::studio::group.deactivateMode(mode);
+        group.deactivateMode(mode);
     }
 }
 
@@ -174,8 +270,8 @@ std::uint16_t packGauge(int level, int levels) {
 }
 
 // What each strand last drew, the same way: only the LED task touches these.
-// Index 0 is ToggleLeft, 1 ToggleRight (start()).
-std::array<std::uint16_t, 2> gaugeDrawn{};
+// Indexed by slot (kStrandCount).
+std::array<std::uint16_t, kStrandCount> gaugeDrawn{};
 
 /// A section's color, solid, from the bands at kGaugeGreenLevels: section 0
 /// is the goal's lowest level, `sections - 1` its top one.
@@ -244,7 +340,7 @@ void gaugeTick(LedStrand& s) {
 // second changes what it shows without Goal starting over, so its onTick
 // redraws it.
 std::atomic<int> goalWanted{0};
-std::array<int, 2> goalDrawn{};
+std::array<int, kStrandCount> goalDrawn{};
 
 void drawGoal(LedStrand& s, int goal) {
     switch (goal) {
@@ -291,6 +387,31 @@ void darkActivate(LedStrand& s) {
     s.off();
     s.clearSpliceMask();
 }
+
+// The match's last seconds, starting lit.
+void endFlashActivate(LedStrand& s) {
+    s.flash(kEndOrange, kEndFlashOnMs, kEndFlashOffMs);
+    s.clearSpliceMask();
+}
+
+void endSolidActivate(LedStrand& s) {
+    s.setColor(kEndOrange);
+    s.clearSpliceMask();
+}
+
+void endFinalActivate(LedStrand& s) {
+    s.flash(kEndFinalFirst, kEndFinalSwapMs, kEndFinalSwapMs, kEndFinalSecond);
+    s.clearSpliceMask();
+}
+
+// The match clock: when driver control started and how long it runs, and how
+// far into the end it has got (0 none yet, 1 warned, 2 final). Only
+// opcontrol's task and disabled()'s touch these, so a mutex isn't needed past
+// the atomics.
+std::atomic<bool> clockRunning{false};
+std::atomic<std::uint32_t> clockStartMs{0};
+std::atomic<std::uint32_t> clockPeriodMs{0};
+std::atomic<int> clockStage{0};
 
 // --- Showcase: one pass through these, about 15 seconds, then back to
 // whatever the robot was showing. Every phase plays once (plays = 1), so the
@@ -394,8 +515,81 @@ void showcaseActivate(LedStrand& s) { showcaseSeq.start(s); }
 void showcaseTick(LedStrand& s) { showcaseSeq.update(s); }
 
 /// Whether Showcase is still on, with ledMutex() held.
-bool showcasePlaying() {
-    return showcaseStarted && pros::millis() - showcaseStartMs < kShowcaseMs;
+bool showcasePlaying() { return showcaseStarted && pros::millis() - showcaseStartMs < kShowcaseMs; }
+
+// --- MotorHeat ---
+/// A temperature's band in kHeatColors, or -1 for a motor that didn't answer.
+int heatBand(double celsius) {
+    if (!std::isfinite(celsius)) return -1;
+    // A little slack, so a reading of exactly a step lands in its band.
+    const int band = static_cast<int>(std::floor((celsius - kHeatFirstBandC) / kHeatBandC + 0.1));
+    return std::clamp(band, 0, static_cast<int>(std::size(kHeatColors)) - 1);
+}
+
+int motorBand(std::int8_t port) {
+    return heatBand(pros::c::motor_get_temperature(static_cast<std::int8_t>(std::abs(port))));
+}
+
+// What each underglow strand last drew (front band, back band) and when it
+// last read its motors. Only the LED task touches these.
+struct HeatState {
+    std::array<int, 2> drawn{-2, -2};
+    std::uint32_t readMs = 0;
+};
+std::array<HeatState, kStrandCount> heatStates{};
+
+template <std::size_t Slot>
+std::array<int, 2> readHeat() {
+    if constexpr (Slot == kUnderglowRightSlot) {
+        return {motorBand(ports::kFrontRight), motorBand(ports::kBackRight)};
+    } else {
+        return {motorBand(ports::kFrontLeft), motorBand(ports::kBackLeft)};
+    }
+}
+
+void drawHeat(LedStrand& s, const std::array<int, 2>& bands) {
+    const int length = s.getLength();
+    const int half = length / 2;
+    std::vector<LedStrand::SpliceRegion> regions;
+    for (int i = 0; i < 2; ++i) {
+        if (bands[i] < 0) continue;
+        // Section 0 is the front motor's.
+        const bool first = (i == 0) == kUnderglowFrontAtStart;
+        LedStrand::SpliceRegion region{};
+        region.start = static_cast<std::uint8_t>(first ? 0 : half);
+        region.width = static_cast<std::uint8_t>(first ? half : length - half);
+        region.kind = LedStrand::SpliceRegionAnimKind::SOLID;
+        region.color = kHeatColors[bands[i]];
+        regions.push_back(region);
+    }
+    s.setColor(0x000000);
+    if (regions.empty()) {
+        s.clearSpliceMask();
+    } else {
+        s.spliceMaskCustom(regions);
+    }
+}
+
+// Like LiftGauge's: onActivate draws from scratch, onTick reads the motors
+// every kHeatReadMs and redraws only when a band changed.
+template <std::size_t Slot>
+void heatActivate(LedStrand& s) {
+    HeatState& h = heatStates[Slot];
+    h.drawn = readHeat<Slot>();
+    h.readMs = pros::millis();
+    drawHeat(s, h.drawn);
+}
+
+template <std::size_t Slot>
+void heatTick(LedStrand& s) {
+    HeatState& h = heatStates[Slot];
+    const std::uint32_t now = pros::millis();
+    if (now - h.readMs < kHeatReadMs) return;
+    h.readMs = now;
+    const std::array<int, 2> bands = readHeat<Slot>();
+    if (bands == h.drawn) return;
+    h.drawn = bands;
+    drawHeat(s, bands);
 }
 
 // One strand's profile: its design's modes, then LiftGauge and the rest. A
@@ -405,35 +599,61 @@ struct RobotProfile {
     hitlib::Profile profile{};
 };
 
-std::array<RobotProfile, 2> robotProfiles;
+std::array<RobotProfile, kStrandCount> robotProfiles;
 
 template <std::size_t Slot>
-void attachWithExtras(LedStrand& strand, const hitlib::Profile& design) {
+void attachWithExtras(LedStrand& strand, const hitlib::Profile& design, bool underglow) {
     RobotProfile& p = robotProfiles[Slot];
     std::copy_n(design.modes, kDesignModeCount, p.modes.begin());
+    // The underglow shows its motors' heat in Idle's place, at Idle's
+    // priority, so everything else still shows over it.
+    if (underglow) {
+        p.modes[kIdleMode] = {"MotorHeat", design.modes[kIdleMode].priority, heatActivate<Slot>,
+                              heatTick<Slot>};
+    }
     p.modes[kLiftGaugeMode] = {"LiftGauge", kLiftGaugePriority, gaugeActivate<Slot>,
                                gaugeTick<Slot>};
-    p.modes[kMemoryResetMode] = {"MemoryReset", kMemoryResetPriority, memoryResetActivate,
-                                 nullptr};
+    p.modes[kMemoryResetMode] = {"MemoryReset", kMemoryResetPriority, memoryResetActivate, nullptr};
     p.modes[kShowcaseMode] = {"Showcase", kShowcasePriority, showcaseActivate, showcaseTick};
     p.modes[kStrobeMode] = {"Strobe", kStrobePriority, strobeActivate, nullptr};
     p.modes[kDarkMode] = {"Dark", kDarkPriority, darkActivate, nullptr};
     p.modes[kGoalMode] = {"Goal", kGoalPriority, goalActivate<Slot>, goalTick<Slot>};
-    p.profile = {design.name, p.modes.data(), static_cast<std::uint8_t>(p.modes.size())};
+    p.modes[kEndFlashMode] = {"EndFlash", kEndFlashPriority, endFlashActivate, nullptr};
+    if (underglow) {
+        p.modes[kEndSolidMode] = {"EndSolid", kEndSolidPriority, heatActivate<Slot>,
+                                  heatTick<Slot>};
+        p.modes[kEndFinalMode] = {"EndFinal", kEndFinalPriority, heatActivate<Slot>,
+                                  heatTick<Slot>};
+    } else {
+        p.modes[kEndSolidMode] = {"EndSolid", kEndSolidPriority, endSolidActivate, nullptr};
+        p.modes[kEndFinalMode] = {"EndFinal", kEndFinalPriority, endFinalActivate, nullptr};
+    }
+    p.profile = {underglow ? "Underglow" : design.name, p.modes.data(),
+                 static_cast<std::uint8_t>(p.modes.size())};
     strand.attachProfile(&p.profile);
 }
 
 } // namespace
 
 void start() {
-    hitlib::studio::begin();
-    // begin() attached each strand's design profile; these are the same with
-    // LiftGauge and the rest added. Attaching one empties the strand's mode
-    // stack, so Idle goes back on after.
-    attachWithExtras<0>(toggleleft::strand, toggleleft::profile);
-    attachWithExtras<1>(toggleright::strand, toggleright::profile);
+    static bool started = false;
+    if (started) return;
+    started = true;
+    group.add(&toggleLeftStrand);
+    group.add(&toggleRightStrand);
+    group.add(&underglowLeftStrand);
+    group.add(&underglowRightStrand);
+    group.init(kRefreshMs);
+    group.start();
+    group.setBrightness(kBrightness);
+    // Each strand's design profile with LiftGauge and the rest added, the
+    // underglow's with MotorHeat for Idle.
+    attachWithExtras<0>(toggleLeftStrand, toggleleft::profile, false);
+    attachWithExtras<1>(toggleRightStrand, toggleright::profile, false);
+    attachWithExtras<kUnderglowLeftSlot>(underglowLeftStrand, toggleleft::profile, true);
+    attachWithExtras<kUnderglowRightSlot>(underglowRightStrand, toggleright::profile, true);
     // Idle by name keeps it on Idle if the design adds a mode ahead of it.
-    hitlib::studio::group.activateMode(kIdleMode);
+    group.activateMode(kIdleMode);
 }
 
 void showAutoClaw(bool on) { show(autoClawShown, kAutoClawMode, on); }
@@ -444,31 +664,31 @@ void setLiftGauge(int level, int levels) { gaugeWanted.store(packGauge(level, le
 
 void showLiftGauge() {
     // A timed mode already on has its deadline pushed out instead.
-    hitlib::studio::group.activateModeTimed(kLiftGaugeMode, kLiftGaugeMs);
+    group.activateModeTimed(kLiftGaugeMode, kLiftGaugeMs);
 }
 
 void showMemoryReset() {
     // A second L1+L2 while it's still on pushes its deadline out instead.
-    hitlib::studio::group.activateModeTimed(kMemoryResetMode, kMemoryResetMs);
+    group.activateModeTimed(kMemoryResetMode, kMemoryResetMs);
 }
 
 void showGoal(int goal) {
     // Stored first, so Goal's onActivate draws this goal.
     goalWanted.store(goal);
     // A timed mode already on has its deadline pushed out instead.
-    hitlib::studio::group.activateModeTimed(kGoalMode, kGoalMs);
+    group.activateModeTimed(kGoalMode, kGoalMs);
 }
 
 void toggleShowcase() {
     std::lock_guard<pros::Mutex> lock(ledMutex());
     if (showcasePlaying()) {
         showcaseStarted = false;
-        hitlib::studio::group.deactivateMode(kShowcaseMode);
+        group.deactivateMode(kShowcaseMode);
         return;
     }
     showcaseStarted = true;
     showcaseStartMs = pros::millis();
-    hitlib::studio::group.activateModeTimed(kShowcaseMode, kShowcaseMs);
+    group.activateModeTimed(kShowcaseMode, kShowcaseMs);
 }
 
 void toggleStrobe() {
@@ -483,16 +703,49 @@ void toggleLeds() {
     // unseen, and come back partway through.
     if (darkShown && showcasePlaying()) {
         showcaseStarted = false;
-        hitlib::studio::group.deactivateMode(kShowcaseMode);
+        group.deactivateMode(kShowcaseMode);
+    }
+}
+
+void startMatchClock(std::uint32_t periodMs) {
+    stopMatchClock();
+    clockStartMs.store(pros::millis());
+    clockPeriodMs.store(periodMs);
+    clockStage.store(0);
+    clockRunning.store(true);
+}
+
+void stopMatchClock() {
+    clockRunning.store(false);
+    group.deactivateMode(kEndFlashMode);
+    group.deactivateMode(kEndSolidMode);
+    group.deactivateMode(kEndFinalMode);
+}
+
+void updateMatchClock() {
+    if (!clockRunning.load()) return;
+    const std::uint32_t elapsed = pros::millis() - clockStartMs.load();
+    const std::uint32_t period = clockPeriodMs.load();
+    const std::uint32_t left = elapsed >= period ? 0 : period - elapsed;
+    if (clockStage.load() == 0 && left <= kEndWarnMs) {
+        clockStage.store(1);
+        // EndSolid goes on under the flash, so it shows as the flash ends.
+        group.activateMode(kEndSolidMode);
+        group.activateModeTimed(kEndFlashMode, kEndFlashMs);
+    }
+    if (clockStage.load() == 1 && left <= kEndFinalMs) {
+        clockStage.store(2);
+        group.activateMode(kEndFinalMode);
     }
 }
 
 void showIdle() {
+    stopMatchClock();
     showAutoClaw(false);
     showScoring(false);
-    hitlib::studio::group.deactivateMode(kLiftGaugeMode);
-    hitlib::studio::group.deactivateMode(kMemoryResetMode);
-    hitlib::studio::group.deactivateMode(kGoalMode);
+    group.deactivateMode(kLiftGaugeMode);
+    group.deactivateMode(kMemoryResetMode);
+    group.deactivateMode(kGoalMode);
 }
 
 } // namespace robot::leds
